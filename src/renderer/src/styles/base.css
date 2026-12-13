@@ -5,9 +5,7 @@ button, input { font: inherit; }
 button { color: inherit; }
 button:focus-visible, input:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); outline-offset: 2px; }
 
-/* Every figure in the app is mono with tabular figures, so columns of numbers
-   align by construction. Applied once here rather than at each call site. */
-.hero-value,
+/* Use tabular mono figures for comparable values and compact readouts. */
 .kpi > strong,
 .allowance-heading strong,
 .allowance-meta,
@@ -18,12 +16,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid color-mix(in srgb
 .model-feature-cost strong,
 .project-summary strong,
 .plans-live-count strong,
-.chart-axis span,
-.chart-dates,
 .chart-tooltip strong,
 .gh-commit-time,
 .gh-heat-cell,
-.range-control button,
 .sidebar nav button small,
 .mini-bar + .numeric-cell,
 kbd {

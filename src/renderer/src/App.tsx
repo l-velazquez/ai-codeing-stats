@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Info } from "lucide-react";
 import { useThemePreference } from "@renderer/hooks/useThemePreference";
-import { PAGES, type PageId } from "@renderer/app/routes";
+import type { PageId } from "@renderer/app/routes";
 import { Sidebar } from "@renderer/components/shell/Sidebar";
 import { TopBar } from "@renderer/components/shell/TopBar";
 import { ErrorState } from "@renderer/components/primitives/ErrorState";
@@ -25,7 +25,6 @@ import { ProjectsPage } from "@renderer/pages/ProjectsPage";
 import { SessionsPage } from "@renderer/pages/SessionsPage";
 import { GithubPage } from "@renderer/pages/GithubPage";
 import { SettingsSheet } from "@renderer/components/settings/SettingsSheet";
-import { dateTime } from "@renderer/format";
 
 
 function AppInner() {
@@ -97,6 +96,7 @@ function AppInner() {
         <TopBar
           page={page}
           range={range}
+          updatedAt={snapshot?.generatedAt}
           onRangeChange={setRange}
           theme={theme}
           onThemeChange={setTheme}
@@ -106,16 +106,6 @@ function AppInner() {
 
         <div className="content-scroll">
           <div className="content-container">
-            <div className="page-heading">
-              <div><h1>{PAGES[page].label}</h1></div>
-              {snapshot ? (
-                <div className="last-scanned">
-                  <span className="status-dot status-dot--connected" />
-                  <div><strong>Live local data</strong><span>Updated {dateTime(snapshot.generatedAt)}</span></div>
-                </div>
-              ) : null}
-            </div>
-
             {error && snapshot ? (
               <div className="warning-banner" role="alert">
                 <Info size={15} /><span>{error}</span>

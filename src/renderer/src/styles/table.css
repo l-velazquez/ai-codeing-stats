@@ -1,7 +1,7 @@
 .split-panels { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(280px, .72fr); gap: var(--gap-section); }
 .list-panel { overflow: hidden; }
 .list-panel > .card-title-row { padding: var(--pad-panel) var(--pad-panel) var(--space-3); }
-.text-action { display: flex; align-items: center; gap: 3px; border: 0; background: transparent; color: var(--muted); font-size: var(--text-xs); cursor: pointer; padding: 0; }
+.text-action { display: flex; align-items: center; gap: 3px; border: 0; background: transparent; color: var(--text-2); font-size: var(--text-sm); cursor: pointer; padding: 0; }
 .text-action:hover { color: var(--text); }
 .table-header { min-height: 27px !important; color: var(--faint); font-size: var(--text-2xs); background: color-mix(in srgb, var(--text) 1.6%, transparent); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .table-header > span:nth-child(n+3) { text-align: right; }

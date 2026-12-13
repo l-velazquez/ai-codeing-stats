@@ -45,27 +45,18 @@ function copyFor(reading: Reading, now: number): { figure: string; sentence: str
   }
   if (projection.survivesWindow) {
     return {
-      figure: "Clear to the reset",
-      sentence: `${left}% left. On this pace you finish around ${Math.round(projection.projectedPercent)}% used when it resets at ${resets}.`,
+      figure: "On track for reset",
+      sentence: `${left}% left. At this pace you’ll use about ${Math.round(projection.projectedPercent)}% by the reset at ${resets}.`,
     };
   }
   const exhaustsAt = projection.exhaustsAt ?? allowance.resetsAt;
   return {
-    figure: `${duration(now, now + projection.runwayMs)} of runway`,
-    sentence: `${left}% left. On this pace you hit the limit at ${clockTime(exhaustsAt, now)}, ${duration(exhaustsAt, allowance.resetsAt)} before it resets at ${resets}.`,
+    figure: `${duration(now, now + projection.runwayMs)} remaining`,
+    sentence: `${left}% left. On this pace you hit the limit at ${clockTime(exhaustsAt, now)}, ${duration(exhaustsAt, allowance.resetsAt)} before reset.`,
   };
 }
 
-/**
- * What the home screen opens on, because the question worth asking before
- * starting a long session is how much longer the agent will keep answering --
- * not what last month cost, and not a bare percentage. A percentage cannot
- * distinguish 62% spent steadily over four hours from 62% spent in the last
- * twenty minutes; a pace can, so the headline is a duration.
- *
- * Allowance is independent of the selected range, and the copy says so rather
- * than letting the range control imply otherwise.
- */
+/** Live plan limits are independent of the spending date range. */
 export function RunwayPanel({
   subscriptions,
   onOpenDetail,
@@ -92,7 +83,7 @@ export function RunwayPanel({
     );
 
   return (
-    <section className="panel panel--raised runway" data-pressure={pressure}>
+    <section className="panel runway" aria-label="Live allowance" data-pressure={pressure}>
       <header className="runway-head">
         <div className="runway-identity">
           <ProviderMark provider={lead.usage.provider} />
@@ -105,7 +96,7 @@ export function RunwayPanel({
           </div>
         </div>
         <button className="text-action" onClick={onOpenDetail}>
-          Allowance detail <ChevronRight size={13} />
+          Plans <ChevronRight size={13} />
         </button>
       </header>
 
@@ -115,11 +106,11 @@ export function RunwayPanel({
       {projection && !stale ? (
         <RunwayChart window={lead.window} runway={projection} now={now} />
       ) : (
-        <AllowanceMeter window={lead.window} size="large" />
+        <AllowanceMeter window={lead.window} now={now} />
       )}
 
       {others.length > 0 ? (
-        <div className="runway-others well">
+        <div className="runway-others">
           {others.map(({ usage, window: allowance }) => (
             <button
               key={`${usage.provider}:${allowance.label}`}

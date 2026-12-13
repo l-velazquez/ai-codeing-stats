@@ -1,142 +1,143 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DailyPoint, Provider } from "@shared/types";
-import { money, shortDate } from "@renderer/format";
+import { PROVIDERS, compact, money, shortDate } from "@renderer/format";
 
-const HEIGHT = 258;
-const TOP = 16;
+const HEIGHT = 176;
+const TOP = 10;
 const BOTTOM = 26;
-const LEFT = 4;
-
+const PLOT = HEIGHT - TOP - BOTTOM;
 const STACK: readonly Provider[] = ["codex", "claude", "opencode"];
 
-/** A "nice" axis ceiling: 1, 2 or 5 times a power of ten above the peak. */
+/** The scanner buckets by local date. ISO date-only parsing would use UTC. */
+function dayLabel(day: DailyPoint): string {
+  return shortDate(Date.parse(`${day.date}T12:00:00`));
+}
+
 function niceCeiling(peak: number): number {
   if (peak <= 0) return 1;
   const magnitude = 10 ** Math.floor(Math.log10(peak));
-  for (const step of [1, 2, 5, 10]) {
+  for (const step of [1, 2, 3, 4, 5, 6, 8, 10]) {
     if (peak <= step * magnitude) return step * magnitude;
   }
   return 10 * magnitude;
 }
 
-export function UsageChart({ data }: { data: DailyPoint[] }) {
+export function UsageChart({ data, highlight }: { data: DailyPoint[]; highlight: Provider | null }) {
   const container = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
-  const [width, setWidth] = useState(920);
+  const [width, setWidth] = useState(600);
 
-  const chart = useMemo(() => {
-    const peak = Math.max(...data.map((item) => item.cost), 0);
-    const ceiling = niceCeiling(peak);
-    const plotHeight = HEIGHT - TOP - BOTTOM;
-    const inner = Math.max(1, width - LEFT * 2);
-    // Daily cost is a discrete series: one reading per day, with nothing in
-    // between. The previous spline invented curves through values that were
-    // never measured, so this uses columns instead.
-    const slot = inner / Math.max(1, data.length);
-    const barWidth = Math.max(1, Math.min(18, slot * 0.62));
-
-    const bars = data.map((item, index) => {
-      const x = LEFT + slot * index + slot / 2;
-      const segments: { provider: Provider; y: number; height: number }[] = [];
-      let cursor = 0;
-      for (const provider of STACK) {
-        const value = item.byProvider[provider] ?? 0;
-        if (value <= 0) continue;
-        const height = (value / ceiling) * plotHeight;
-        cursor += height;
-        segments.push({ provider, y: TOP + plotHeight - cursor, height });
-      }
-      return { x, segments, total: item.cost };
+  useEffect(() => {
+    const node = container.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setWidth(entry.contentRect.width);
     });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
 
-    return { ceiling, bars, slot, barWidth, plotHeight };
-  }, [data, width]);
-
-  const hoverBar = hover === null ? null : chart.bars[hover];
-  const hoverData = hover === null ? null : data[hover];
+  const peak = useMemo(() => data.reduce((max, day) => Math.max(max, day.cost), 0), [data]);
+  const ceiling = niceCeiling(peak);
+  const slot = width / Math.max(1, data.length);
+  const barWidth = Math.min(32, slot * (slot < 8 ? 0.85 : 0.7));
+  const tickCount = Math.min(data.length, Math.max(2, Math.floor(width / 84)));
+  const ticks = Array.from({ length: tickCount }, (_, i) =>
+    Math.round(i * (data.length - 1) / Math.max(1, tickCount - 1)),
+  );
+  const index = Math.min(hover ?? data.length - 1, data.length - 1);
+  const day = data[index];
+  const details = STACK.filter((provider) => day?.byProvider[provider] > 0);
+  const center = (index + 0.5) * slot;
+  // Keep the selected bar visible, including at both edges of the chart.
+  const tipLeft = center < width / 2 ? center + barWidth / 2 + 6 : center - barWidth / 2 - 6;
+  const summary = details.map((provider) => `${PROVIDERS[provider].label} ${money(day.byProvider[provider])}`).join(", ");
 
   return (
-    <div
-      className="usage-chart"
-      ref={(node) => {
-        container.current = node;
-        if (node) setWidth(node.clientWidth || 920);
-      }}
-      onMouseMove={(event) => {
-        const bounds = container.current?.getBoundingClientRect();
-        if (!bounds || data.length === 0) return;
-        const offset = event.clientX - bounds.left - LEFT;
-        const index = Math.floor(offset / chart.slot);
-        setHover(index >= 0 && index < data.length ? index : null);
-      }}
-      onMouseLeave={() => setHover(null)}
-    >
-      <div className="chart-axis">
-        {[1, 0.5, 0].map((fraction) => (
-          <span key={fraction} style={{ top: `${(1 - fraction) * 84 + 2}%` }}>
-            {money(chart.ceiling * fraction)}
-          </span>
-        ))}
-      </div>
-
-      {/* No preserveAspectRatio="none": stretching the viewBox distorted every
-          stroke, which the old code had to patch with vector-effect on each
-          stroked class. */}
-      <svg
-        viewBox={`0 0 ${width} ${HEIGHT}`}
-        width={width}
-        height={HEIGHT}
-        role="img"
-        aria-label={`Daily API-equivalent cost by provider. Peak ${money(chart.ceiling)}.`}
-      >
-        {[TOP, TOP + chart.plotHeight / 2, TOP + chart.plotHeight].map((y) => (
-          <line className="chart-grid" key={y} x1="0" x2={width} y1={y} y2={y} />
-        ))}
-
-        {hoverBar ? (
-          <rect
-            className="chart-hover-slot"
-            x={hoverBar.x - chart.slot / 2}
-            y={TOP}
-            width={chart.slot}
-            height={chart.plotHeight}
-          />
-        ) : null}
-
-        {chart.bars.map((bar, index) => (
-          <g key={index}>
-            {bar.segments.map((segment) => (
-              <rect
-                key={segment.provider}
-                className={`chart-bar chart-bar--${segment.provider}`}
-                x={bar.x - chart.barWidth / 2}
-                y={segment.y}
-                width={chart.barWidth}
-                height={Math.max(segment.height, bar.total > 0 ? 1 : 0)}
-                rx={Math.min(2, chart.barWidth / 3)}
-              />
+    <div className="usage-chart" ref={container}>
+      {data.length ? (
+        <>
+          <svg width="100%" height={HEIGHT} role="img" aria-label={`Daily API-equivalent cost by provider. Peak ${money(peak)}.`}>
+            {[1, 0.75, 0.5, 0.25, 0].map((fraction) => {
+              const y = TOP + (1 - fraction) * PLOT;
+              const value = ceiling * fraction;
+              return (
+                <g key={fraction}>
+                  <text x={-10} y={y} textAnchor="end" dominantBaseline="middle">
+                    {value >= 1000 ? `$${compact(value)}` : Number.isInteger(value) ? `$${value}` : money(value)}
+                  </text>
+                  <line className="chart-grid" x1="0" x2={width} y1={y} y2={y} />
+                </g>
+              );
+            })}
+            {data.map((item, i) => {
+              let y = TOP + PLOT;
+              return (
+                <g key={item.date} opacity={hover !== null && index !== i ? 0.55 : 1}>
+                  {STACK.map((provider) => {
+                    const value = item.byProvider[provider];
+                    if (!value) return null;
+                    const height = value / ceiling * PLOT;
+                    y -= height;
+                    return (
+                      <rect
+                        key={provider}
+                        className={`series series--${provider}`}
+                        opacity={highlight && highlight !== provider ? 0.18 : 1}
+                        x={slot * (i + 0.5) - barWidth / 2}
+                        y={y}
+                        width={barWidth}
+                        height={height}
+                        rx={Math.min(2, barWidth / 4)}
+                      />
+                    );
+                  })}
+                </g>
+              );
+            })}
+            {ticks.map((tick, i) => (
+              <text
+                key={tick}
+                x={i === 0 ? 0 : i === ticks.length - 1 ? width : slot * (tick + 0.5)}
+                textAnchor={i === 0 ? "start" : i === ticks.length - 1 ? "end" : "middle"}
+                y={HEIGHT - 3}
+              >
+                {dayLabel(data[tick])}
+              </text>
             ))}
-          </g>
-        ))}
-      </svg>
-
-      <div className="chart-dates">
-        <span>{data[0] ? shortDate(Date.parse(data[0].date)) : ""}</span>
-        <span>{data.at(-1) ? shortDate(Date.parse(data.at(-1)?.date ?? "")) : ""}</span>
-      </div>
-
-      {hoverData && hoverBar ? (
-        <div
-          className="chart-tooltip"
-          style={{ left: `${Math.min(88, Math.max(6, (hoverBar.x / width) * 100))}%` }}
-        >
-          <span>{shortDate(Date.parse(hoverData.date))}</span>
-          <strong>{money(hoverData.cost)}</strong>
-          <small>{hoverData.sessions} sessions</small>
-        </div>
-      ) : null}
-
-      {data.length === 0 ? <p className="chart-empty">No recorded usage in this range</p> : null}
+          </svg>
+          <input
+            type="range"
+            min={0}
+            max={data.length - 1}
+            value={index}
+            aria-label="Inspect daily spend"
+            aria-valuetext={`${dayLabel(day)}, ${money(day.cost)}, ${day.sessions} ${day.sessions === 1 ? "session" : "sessions"}. ${summary}`}
+            onFocus={() => setHover(index)}
+            onBlur={() => setHover(null)}
+            onChange={(event) => setHover(event.target.valueAsNumber)}
+            onMouseMove={(event) => {
+              const offset = event.clientX - event.currentTarget.getBoundingClientRect().left;
+              setHover(Math.max(0, Math.min(data.length - 1, Math.floor(offset / slot))));
+            }}
+            onMouseLeave={(event) => { if (!event.currentTarget.matches(":focus-visible")) setHover(null); }}
+            onKeyDown={(event) => { if (event.key === "Escape") setHover(null); }}
+          />
+          {hover !== null && (
+            <div className="chart-tooltip" style={{ left: tipLeft, transform: center < width / 2 ? undefined : "translateX(-100%)" }} aria-hidden="true">
+              <strong>{dayLabel(day)} <span>{money(day.cost)}</span></strong>
+              {details.map((provider) => (
+                <div key={provider}>
+                  <i className={`series series--${provider}`} />
+                  {PROVIDERS[provider].label}
+                  <span>{money(day.byProvider[provider])}</span>
+                </div>
+              ))}
+              <small>{day.sessions} {day.sessions === 1 ? "session" : "sessions"}</small>
+            </div>
+          )}
+        </>
+      ) : <p className="chart-empty">No recorded usage in this range</p>}
     </div>
   );
 }

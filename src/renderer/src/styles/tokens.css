@@ -9,23 +9,18 @@
      by construction rather than by luck. */
   --font-figure: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
-  /* The surface ladder. The steps used to be ~2.5% of luminance apart, which
-     meant a panel and the page behind it were the same colour for practical
-     purposes and every card floated in an undifferentiated field. Same hue,
-     wider steps. These are the untinted rungs; the accent block at the end of
-     this file mixes the accent into each one to produce --bg, --panel and the
-     rest, so nothing outside this file reads a *-base token. */
-  --bg-base: #05080c;
-  --surface-sunken-base: #080c12;
-  --sidebar-base: #090e14;
-  --panel-base: #0d141d;
-  --panel-raised-base: #131c26;
-  --panel-hover-base: #18222e;
-  --text: #e6edf5;
-  --text-2: #a9b6c6;
-  --muted: #8494a6;
-  --faint: #758598;
-  --border-ink: #96b4d2;
+  /* Neutral surfaces keep provider and pressure colors distinct. */
+  --bg-base: #111214;
+  --surface-sunken-base: #151619;
+  --sidebar-base: #191a1c;
+  --panel-base: #1c1d21;
+  --panel-raised-base: #25262b;
+  --panel-hover-base: #2c2e33;
+  --text: #f2f3f6;
+  --text-2: #c1c5ce;
+  --muted: #9da3af;
+  --faint: #9096a3;
+  --border-ink: #c0c4ce;
 
   /* Money */
   --accent: #6695ff;
@@ -34,7 +29,6 @@
   --brand-end: #003de0;
   --accent-2: #6366e8;
   --accent-tint: rgba(91, 141, 239, 0.14);
-  --chart: #3975ff;
 
   /* Allowance */
   --mint: #35d6b0;
@@ -44,9 +38,8 @@
   --warning: #e8b24b;
   --danger: #f2705c;
 
-  /* Status. #91d84c was hardcoded at six call sites across three stylesheets
-     with no light-theme value. */
-  --ok: #91d84c;
+  /* Status */
+  --ok: #58c893;
 
   /* Provider identity, read through PROVIDERS in format.ts. */
   --provider-codex: #dce1e7;
@@ -76,7 +69,7 @@
      content under it. --gap-card holds a group of peers together; --gap-section
      is the wider air between groups. */
   --gap-card: 14px;
-  --gap-section: 20px;
+  --gap-section: 16px;
   --radius: 14px;
 
   /* Spacing and radius scales. Panel padding was unique per component (19px,
@@ -93,15 +86,15 @@
   --pad-panel: 20px;
   --radius-sm: 8px;
   --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-lg: 12px;
   --radius-pill: 99px;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-base: #eff3f7;
-  --surface-sunken-base: #e8eef4;
-  --sidebar-base: #e7edf3;
+  --bg-base: #f7f8fa;
+  --surface-sunken-base: #f7f8fb;
+  --sidebar-base: #eff0f3;
   --panel-base: #ffffff;
   --panel-raised-base: #ffffff;
   --panel-hover-base: #edf2f7;
@@ -113,7 +106,6 @@
   --accent: #2c5fd0;
   --accent-2: #4348c9;
   --accent-tint: rgba(44, 95, 208, 0.11);
-  --chart: #2c5fd0;
   --mint: #0e9377;
   --mint-tint: rgba(15, 158, 128, 0.12);
   --warning: #b27611;
@@ -177,33 +169,18 @@
 :root[data-accent] {
   --accent-2: color-mix(in srgb, var(--accent) 78%, var(--text));
   --accent-tint: color-mix(in srgb, var(--accent-solid) 20%, transparent);
-  --chart: color-mix(in srgb, var(--accent-solid) 86%, var(--accent));
 }
 
-/* The accent is the app's ground, not just its highlight. Only the sidebar used
-   to pick it up, so switching accent recoloured the chart and one edge while
-   every panel and the page behind them stayed the same neutral slate. Each rung
-   of the ladder is now its neutral base with a few percent of the accent mixed
-   in. The percentage climbs with the rung, so the steps between surfaces get
-   wider rather than flattening as the tint grows. Written on :root rather than
-   :root[data-accent] so the derivation also covers the pre-paint frame, and so
-   it outranks nothing -- the theme blocks set only the *-base values.
-   --bg is mirrored by themeBackground() in shared/settings.ts, which is what
-   Electron paints the window with: change both together. */
+/* Mirror --bg in shared/settings.ts so the first native frame matches. */
 :root {
-  --bg: color-mix(in srgb, var(--accent-solid) 7%, var(--bg-base));
-  --surface-sunken: color-mix(in srgb, var(--accent-solid) 8%, var(--surface-sunken-base));
-  --sidebar: color-mix(in srgb, var(--accent-solid) 14%, var(--sidebar-base));
-  --panel: color-mix(in srgb, var(--accent-solid) 10%, var(--panel-base));
-  --panel-raised: color-mix(in srgb, var(--accent-solid) 12%, var(--panel-raised-base));
-  --panel-hover: color-mix(in srgb, var(--accent-solid) 15%, var(--panel-hover-base));
-
-  /* Hairlines take the tint in their ink, never in their alpha: mixing an
-     opaque accent into a 10% border would have carried the accent's opacity in
-     with it and made every rule in the app heavier. */
-  --border-tint: color-mix(in srgb, var(--accent-solid) 35%, var(--border-ink));
-  --border: color-mix(in srgb, var(--border-tint) 10%, transparent);
-  --border-strong: color-mix(in srgb, var(--border-tint) 20%, transparent);
+  --bg: color-mix(in srgb, var(--accent-solid) 2%, var(--bg-base));
+  --surface-sunken: var(--surface-sunken-base);
+  --sidebar: color-mix(in srgb, var(--accent-solid) 3%, var(--sidebar-base));
+  --panel: var(--panel-base);
+  --panel-raised: var(--panel-raised-base);
+  --panel-hover: var(--panel-hover-base);
+  --border: color-mix(in srgb, var(--border-ink) 13%, transparent);
+  --border-strong: color-mix(in srgb, var(--border-ink) 22%, transparent);
 }
 
 /* Boring: black, white, and one blue. The ground is neutral grey with no
@@ -228,16 +205,10 @@
   --shadow-hue: 0 0 0;
 
   --bg: var(--bg-base);
-  --surface-sunken: var(--surface-sunken-base);
   --sidebar: var(--sidebar-base);
-  --panel: var(--panel-base);
-  --panel-raised: var(--panel-raised-base);
-  --panel-hover: var(--panel-hover-base);
-  --border-tint: var(--border-ink);
 
   --accent-2: var(--text-2);
   --accent-tint: color-mix(in srgb, var(--accent-solid) 14%, transparent);
-  --chart: var(--accent-solid);
   --mint: var(--text);
   --mint-tint: var(--wash-4);
   --ok: var(--text-2);

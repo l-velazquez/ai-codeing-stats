@@ -12,7 +12,9 @@ Refresh updates local usage on the usage pages. On Contributions it refreshes th
 
 ## Overview
 
-Start with remaining subscription allowance, then inspect API-equivalent usage, monthly pace, processed tokens, cache hit rate, cache savings, and average session cost. The usage chart, activity calendar, provider breakdown, model highlights, and project highlights provide different views of the same local records. **Last 14 days** puts AI spend and GitHub commits on the same day axis, with today's figures on top; click a day to open Contributions.
+Overview shows API-equivalent spend for the selected range alongside live subscription limits. Select a provider beneath the chart to highlight its share of each day. Select it again to restore all series. The totals stay the same. Hover over a day or focus the chart and use the arrow keys to inspect costs by provider.
+
+The summary row shows processed tokens, cache hit rate, estimated cache savings, and average session cost. **Last 14 days** compares AI spend and GitHub commits on the same timeline. Select a day with commits or pull requests to open Contributions. Below it, explore your top models, daily spending patterns for up to 84 days, and most active projects.
 
 Dollar amounts are estimates of API-equivalent activity, not your subscription bill. Monthly pace uses a trailing 30-day window independently of the selected range. See [calculation definitions](data-and-calculations.md).
 
@@ -62,7 +64,7 @@ Closing the dashboard leaves the macOS app running. Reopen it from the Dock or m
 
 ## Settings
 
-Appearance offers Dark, Light, or System mode, plus red, orange, green, blue, pink, or violet accents — or Custom, a picker that recolours the entire page from any colour you choose (saturation/value field, hue bar, and hex entry). The derived roles stay readable in both themes. These preferences apply to the dashboard and menu bar panel; the Dock icon remains blue.
+Appearance offers Dark, Light, or System mode, plus red, orange, green, blue, pink, or violet accents — or Custom, a picker that tints the background and changes selection and focus colors (saturation/value field, hue bar, and hex entry). The derived roles stay readable in both themes. These preferences apply to the dashboard and menu bar panel; the Dock icon remains blue.
 
 System check reports GitHub access and the availability of Git and supported agent CLIs. Its setup links open external documentation; the app does not install tools automatically. Data sources shows paths and scan status. A connected source means its location was discovered, not that every file was successfully parsed.
 

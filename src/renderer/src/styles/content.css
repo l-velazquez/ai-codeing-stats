@@ -1,18 +1,11 @@
 .content-scroll { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
 .content-scroll::-webkit-scrollbar { width: 7px; }
 .content-scroll::-webkit-scrollbar-thumb { background: var(--wash-6); border: 2px solid transparent; background-clip: content-box; border-radius: 99px; }
-.content-container { max-width: 1300px; padding: 33px 34px 18px; margin: 0 auto; }
-.page-heading { display: flex; justify-content: space-between; align-items: flex-end; gap: 30px; margin-bottom: 25px; }
-.page-heading h1 { font-size: 27px; line-height: 1; margin: 8px 0 8px; font-weight: 600; letter-spacing: -.045em; }
-.page-heading p { margin: 0; color: var(--muted); font-size: var(--text-md); }
-.last-scanned { display: flex; align-items: center; gap: 9px; min-width: 145px; padding-bottom: 2px; }
-.last-scanned > div { display: grid; gap: 2px; }
-.last-scanned strong { font-size: var(--text-sm); font-weight: 500; color: var(--text-2); }
-.last-scanned span:last-child { color: var(--muted); font-size: var(--text-xs); }
+.content-container { max-width: 1300px; padding: 24px 28px 12px; margin: 0 auto; }
 .status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .status-dot--connected { background: var(--ok); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 12%, transparent); }
 .status-dot--missing { background: var(--muted); }
-.status-dot--error { background: #df7070; }
+.status-dot--error { background: var(--danger); }
 .warning-banner { min-height: 38px; border: 1px solid color-mix(in srgb, #dc7676 24%, var(--border)); border-radius: 9px; display: flex; align-items: center; gap: 8px; padding: 8px 11px; margin-bottom: var(--gap-section); color: #df8a8a; background: color-mix(in srgb, #dc7676 7%, transparent); font-size: var(--text-sm); }
 /* Its own margin only applies where it stacks by margin. Inside a gapped
    stack the gap already spaces it. */

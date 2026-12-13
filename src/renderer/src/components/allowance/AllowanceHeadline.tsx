@@ -4,7 +4,7 @@ import { RunwayPanel } from "@renderer/components/allowance/RunwayPanel";
 import { isLive } from "@renderer/lib/allowance";
 
 /**
- * The first thing on the home screen. With a provider reporting it hands off to
+ * With a provider reporting it hands off to
  * RunwayPanel; with nothing connected it invites setup rather than showing
  * empty meters, because a row of zeroed bars looks like a reading of zero.
  */
@@ -28,11 +28,11 @@ export function AllowanceHeadline({
       <section className="panel allowance-invite">
         <div className="allowance-invite-mark"><CreditCard size={20} /></div>
         <div className="allowance-invite-copy">
-          <strong>{waiting ? "Waiting for Claude Code's first report" : "Connect an allowance to see what is left"}</strong>
+          <strong>{waiting ? "Waiting for Claude Code's first report" : "See your remaining limits"}</strong>
           <p>
             {waiting
               ? "Claude Code sends its allowance after the next assistant response. Nothing else to do."
-              : "azul-code can read how much of your Claude Code and Codex allowance is gone, and when each window resets. It reads what those tools already write on this Mac."}
+              : "Use Codex or connect Claude Code to see your remaining allowance and reset times. Usage stays on this Mac."}
           </p>
         </div>
         {claude?.capture?.state === "not-configured" ? (

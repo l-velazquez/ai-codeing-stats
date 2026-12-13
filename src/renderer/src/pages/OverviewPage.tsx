@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import type { PageId } from "@renderer/app/routes";
 import { UsageChart } from "@renderer/components/UsageChart";
@@ -14,7 +15,7 @@ import { RecentWork } from "@renderer/components/data/RecentWork";
 import type { RecentGithubDays } from "@renderer/hooks/useRecentGithubDays";
 import type { DayCost } from "@renderer/hooks/useDailyCostIndex";
 import { compact, money, percent } from "@renderer/format";
-import type { StatsSnapshot } from "@shared/types";
+import type { Provider, StatsSnapshot } from "@shared/types";
 
 export function OverviewPage({
   snapshot,
@@ -31,7 +32,8 @@ export function OverviewPage({
   connectingClaude: boolean;
   onConnectClaude: () => void;
 }) {
-  const maxModel = snapshot.models[0]?.cost ?? 1;
+  const [highlight, setHighlight] = useState<Provider | null>(null);
+  const selected = snapshot.providers.some((entry) => entry.provider === highlight) ? highlight : null;
   const maxProject = snapshot.projects[0]?.cost ?? 1;
   const inputTokens =
     snapshot.summary.tokens.uncachedInput +
@@ -41,30 +43,30 @@ export function OverviewPage({
   const sessions = Math.max(1, snapshot.summary.sessions);
   return (
     <>
-      <AllowanceHeadline
-        snapshot={snapshot}
-        connecting={connectingClaude}
-        onConnectClaude={onConnectClaude}
-        onOpenDetail={() => navigate("plans")}
-      />
-
-      <section className="overview-hero">
-        <div className="hero panel">
-          <div className="hero-heading">
+      <div className="overview-hero">
+        <section className="spend" aria-label="API-equivalent spend">
+          <div className="spend-heading">
             <div>
-              <span className="hero-label">API-equivalent spend</span>
-              <div className="hero-value">{money(snapshot.summary.cost)}</div>
-              <p>{snapshot.summary.sessions} local sessions · {RANGE_LABELS[snapshot.range].toLowerCase()}</p>
+              <h2>API-equivalent spend</h2>
+              <strong className="spend-total">{money(snapshot.summary.cost)}</strong>
+              <p>{snapshot.summary.sessions} {snapshot.summary.sessions === 1 ? "session" : "sessions"} · {RANGE_LABELS[snapshot.range].toLowerCase()}</p>
             </div>
-            <div className="projection-pill">
+            <div className="spend-pace">
               <span>30-day pace</span>
               <strong>{money(snapshot.summary.projectedMonthly)}</strong>
             </div>
           </div>
-          <UsageChart data={snapshot.daily} />
-        </div>
-        <ProviderBreakdown snapshot={snapshot} />
-      </section>
+          <UsageChart key={snapshot.range} data={snapshot.daily} highlight={selected} />
+          <ProviderBreakdown snapshot={snapshot} highlight={selected} onHighlight={setHighlight} />
+        </section>
+
+        <AllowanceHeadline
+          snapshot={snapshot}
+          connecting={connectingClaude}
+          onConnectClaude={onConnectClaude}
+          onOpenDetail={() => navigate("plans")}
+        />
+      </div>
 
       <StatRail
         stats={[
@@ -81,7 +83,7 @@ export function OverviewPage({
           {
             label: "Cache savings",
             value: money(snapshot.summary.savings),
-            detail: "Compared with uncached input",
+            detail: "vs. uncached input",
           },
           {
             label: "Average session",
@@ -102,7 +104,7 @@ export function OverviewPage({
           <CardTitle action={<button className="text-action" onClick={() => navigate("models")}>View all <ChevronRight size={13} /></button>}>Models</CardTitle>
           <div className="table-well well">
             <div className="table-header model-row"><span>Model</span><span>Cache efficiency</span><span>Spend</span><span>Tokens</span><span>Runs</span></div>
-            {snapshot.models.slice(0, 5).map((model) => <ModelRow key={`${model.provider}:${model.model}`} model={model} maxCost={maxModel} />)}
+            {snapshot.models.slice(0, 5).map((model) => <ModelRow key={`${model.provider}:${model.model}`} model={model} />)}
             {snapshot.models.length === 0 ? <EmptyState compactMode label="No model usage in this range" /> : null}
           </div>
         </div>

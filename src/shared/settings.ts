@@ -145,8 +145,8 @@ export const DEFAULT_SETTINGS: Settings = {
  * The untinted ground of each theme -- --bg-base in tokens.css.
  */
 export const THEME_BACKGROUND: Record<ResolvedTheme, string> = {
-  dark: "#05080c",
-  light: "#eff3f7",
+  dark: "#111214",
+  light: "#f7f8fa",
 };
 
 /** --accent-solid per accent, mirrored from tokens.css. */
@@ -167,7 +167,7 @@ export const BORING_BACKGROUND: Record<ResolvedTheme, string> = {
 };
 
 /** The share of the accent mixed into --bg by tokens.css. */
-const BACKGROUND_ACCENT_MIX = 0.07;
+const BACKGROUND_ACCENT_MIX = 0.02;
 
 function mixChannel(base: number, accent: number): number {
   return Math.round(base * (1 - BACKGROUND_ACCENT_MIX) + accent * BACKGROUND_ACCENT_MIX);

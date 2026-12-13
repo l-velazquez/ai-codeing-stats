@@ -5,7 +5,7 @@ import { PROVIDERS, cacheRate, compact, modelName, money, percent } from "@rende
 import type { StatsSnapshot } from "@shared/types";
 
 export function ModelsPage({ snapshot }: { snapshot: StatsSnapshot }) {
-  const maxCost = snapshot.models[0]?.cost ?? 1;
+  const maxCost = snapshot.models[0]?.cost || 1;
   return (
     <div className="page-stack">
       <section className="model-feature-grid">
@@ -22,7 +22,7 @@ export function ModelsPage({ snapshot }: { snapshot: StatsSnapshot }) {
       <section className="panel list-panel">
         <CardTitle action={<span className="muted-label">{snapshot.models.length} detected</span>}>Complete model ledger</CardTitle>
         <div className="table-header model-row"><span>Model</span><span>Cache efficiency</span><span>Spend</span><span>Tokens</span><span>Runs</span></div>
-        {snapshot.models.map((model) => <ModelRow key={`${model.provider}:${model.model}`} model={model} maxCost={maxCost} />)}
+        {snapshot.models.map((model) => <ModelRow key={`${model.provider}:${model.model}`} model={model} />)}
       </section>
     </div>
   );
