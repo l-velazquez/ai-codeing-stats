@@ -1,19 +1,25 @@
-.usage-chart { height: 274px; margin: 16px 0 0 44px; position: relative; user-select: none; }
-.usage-chart svg { width: 100%; height: 100%; overflow: visible; display: block; }
-.chart-grid { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 6; }
+.usage-chart { position: relative; margin-left: 48px; user-select: none; }
+.usage-chart svg { display: block; overflow: visible; }
+.usage-chart text { fill: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.chart-grid { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 4; }
+.usage-chart input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; opacity: 0; cursor: crosshair; }
+.usage-chart:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 4px; }
 
-/* Provider colours are the series identity, matching the marks used elsewhere,
-   so the stack is readable without a separate legend lookup. */
-.chart-bar { fill: var(--chart); }
-.chart-bar--codex { fill: color-mix(in srgb, var(--chart) 55%, var(--text)); }
-.chart-bar--claude { fill: var(--chart); }
-.chart-bar--opencode { fill: var(--mint); }
-.chart-hover-slot { fill: var(--wash-2); }
+/* The chart, legend and daily readout share one series key. */
+.series--codex { --series: #6994fa; }
+.series--claude { --series: #ea916d; }
+.series--opencode { --series: #54c8b1; }
+:root[data-theme="light"] .series--codex { --series: #4478e7; }
+:root[data-theme="light"] .series--claude { --series: #d87149; }
+:root[data-theme="light"] .series--opencode { --series: #229785; }
+:root[data-accent="boring"] .series--codex { --series: var(--provider-codex); }
+:root[data-accent="boring"] .series--claude { --series: var(--provider-claude); }
+:root[data-accent="boring"] .series--opencode { --series: var(--provider-opencode); }
+rect.series { fill: var(--series); transition: opacity .12s; }
+i.series { display: inline-block; width: 9px; height: 9px; border-radius: 3px; background: var(--series); }
 
-.chart-axis { position: absolute; inset: 0 auto 26px -48px; width: 40px; }
-.chart-axis span { position: absolute; right: 0; color: var(--muted); font-size: var(--text-xs); transform: translateY(-50%); }
-.chart-dates { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; color: var(--muted); font-size: var(--text-xs); }
-.chart-tooltip { position: absolute; top: 38px; transform: translateX(-50%); min-width: 94px; display: grid; gap: 2px; padding: 8px 9px; border-radius: 8px; background: var(--panel-raised); border: 1px solid var(--border-strong); box-shadow: var(--shadow); pointer-events: none; z-index: 5; }
-.chart-tooltip > span, .chart-tooltip small { color: var(--muted); font-size: var(--text-xs); }
-.chart-tooltip strong { font-size: var(--text-md); }
-.chart-empty { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--muted); font-size: var(--text-md); }
+.chart-tooltip { position: absolute; top: 6px; width: 164px; display: grid; gap: 6px; padding: 10px 12px; border-radius: 9px; background: var(--panel-raised); border: 1px solid var(--border-strong); box-shadow: var(--shadow); pointer-events: none; z-index: 5; font-variant-numeric: tabular-nums; }
+.chart-tooltip strong, .chart-tooltip div { display: flex; gap: 6px; align-items: center; }
+.chart-tooltip span { margin-left: auto; }
+.chart-tooltip div, .chart-tooltip small { color: var(--text-2); font-size: var(--text-sm); }
+.chart-empty { min-height: 120px; display: grid; place-items: center; margin: 0 0 0 -48px; color: var(--muted); }

@@ -87,5 +87,9 @@
   "author": {
     "name": "Luis Velazquez",
     "url": "https://github.com/l-velazquez"
+  },
+  "overrides": {
+    "tar": "8.1.8",
+    "node-gyp": "13.2.0"
   }
 }

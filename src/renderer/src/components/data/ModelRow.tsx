@@ -2,7 +2,8 @@ import { ProviderMark } from "@renderer/components/ProviderMark";
 import { PROVIDERS, cacheRate, compact, modelName, money, percent } from "@renderer/format";
 import type { ModelStat } from "@shared/types";
 
-export function ModelRow({ model, maxCost }: { model: ModelStat; maxCost: number }) {
+export function ModelRow({ model }: { model: ModelStat }) {
+  const cached = percent(cacheRate(model.tokens));
   return (
     <div className="data-row model-row">
       <div className="identity-cell">
@@ -13,8 +14,8 @@ export function ModelRow({ model, maxCost }: { model: ModelStat; maxCost: number
         </div>
       </div>
       <div className="bar-cell">
-        <span className="mini-bar"><i style={{ width: `${Math.max(2, (model.cost / Math.max(0.01, maxCost)) * 100)}%` }} /></span>
-        <span>{percent(cacheRate(model.tokens))} cached</span>
+        <span className="mini-bar"><i style={{ width: cached }} /></span>
+        <span>{cached} cached</span>
       </div>
       <div className="numeric-cell"><strong>{money(model.cost)}</strong><span>est. spend</span></div>
       <div className="numeric-cell"><strong>{compact(model.totalTokens)}</strong><span>tokens</span></div>

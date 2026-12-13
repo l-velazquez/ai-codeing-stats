@@ -1,5 +1,6 @@
 import { PanelLeftClose, PanelLeftOpen, RefreshCw } from "lucide-react";
 import type { RangeKey, ThemePreference } from "../../../../shared/types";
+import { clockTime, dateTime } from "../../format";
 import { PAGES, type PageId } from "../../app/routes";
 import { useRefreshControl } from "../../providers/RefreshProvider";
 import { shortcutLabel, shortcutSpoken } from "../../lib/platform";
@@ -10,6 +11,7 @@ import { ThemeToggle } from "./ThemeToggle";
 export function TopBar({
   page,
   range,
+  updatedAt,
   onRangeChange,
   theme,
   onThemeChange,
@@ -18,6 +20,7 @@ export function TopBar({
 }: {
   page: PageId;
   range: RangeKey;
+  updatedAt?: number;
   onRangeChange: (range: RangeKey) => void;
   theme: ThemePreference;
   onThemeChange: (theme: ThemePreference) => void;
@@ -42,7 +45,12 @@ export function TopBar({
         >
           {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
         </button>
-        <div className="topbar-title"><strong>{definition.label}</strong></div>
+        <h1>{definition.label}</h1>
+        {updatedAt !== undefined ? (
+          <time dateTime={new Date(updatedAt).toISOString()} title={dateTime(updatedAt)}>
+            Updated {clockTime(updatedAt)}
+          </time>
+        ) : null}
       </div>
 
       {/* Everything interactive must stay inside .topbar-actions, which carries

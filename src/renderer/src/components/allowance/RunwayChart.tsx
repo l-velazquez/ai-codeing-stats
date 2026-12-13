@@ -4,9 +4,9 @@ import type { SubscriptionWindow } from "@shared/types";
 import type { Runway } from "@renderer/lib/runway";
 import { clockTime } from "@renderer/format";
 
-const HEIGHT = 132;
+const HEIGHT = 86;
 const TOP = 14;
-const BOTTOM = 24;
+const BOTTOM = 5;
 const PLOT = HEIGHT - TOP - BOTTOM;
 
 /**

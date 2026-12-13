@@ -1,7 +1,22 @@
-.project-summary { min-height: 150px; padding: 20px; display: grid; grid-template-columns: 1.3fr 1fr 1fr 1fr; align-items: center; gap: 28px; }
-.project-summary > div:first-child > strong { display: block; font-size: 38px; margin: 9px 0 4px; letter-spacing: -.05em; }
-.project-summary p { margin: 0; color: var(--muted); font-size: var(--text-xs); }
-.project-summary-stat { border-left: 1px solid var(--border); padding-left: 28px; display: grid; gap: 7px; }
-.project-summary-stat > span { color: var(--muted); font-size: var(--text-2xs); }
-.project-summary-stat > strong { font-size: 16px; font-weight: 600; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-summary-stat small { color: var(--accent); font-size: var(--text-xs); }
+.projects-page > .stat-rail:first-child { border-top: 0; padding-top: 4px; margin-bottom: 6px; }
+.projects-page .stat-rail strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.projects-page .stat-rail > div:nth-child(2) strong { font-family: inherit; line-height: 1.3; }
+.projects-page .stat-rail > div:not(:last-child) small { padding-right: 10px; }
+.workspace-list {
+  --workspace-columns: 26px minmax(145px, 1fr) minmax(80px, .5fr) 72px 86px 100px;
+  --workspace-github: 118px;
+}
+.workspace-columns, .workspace-list .project-row { display: grid; grid-template-columns: var(--workspace-columns) 15px; gap: 12px; padding-inline: 18px; }
+.workspace-columns[data-github="true"], .workspace-list .project-row--github { grid-template-columns: var(--workspace-columns) var(--workspace-github) 15px; }
+.workspace-columns > :first-child { grid-column: span 2; }
+.workspace-columns > :nth-child(n+4) { text-align: right; }
+.workspace-list .project-row { min-height: 66px; }
+.workspace-list .project-name strong, .workspace-list .numeric-cell strong { font-size: var(--text-md); }
+.workspace-list .project-name span, .workspace-list .numeric-cell span { font-size: var(--text-sm); }
+.workspace-list .project-spend-bar { height: 6px; background: var(--wash-6); }
+.workspace-list .project-spend-bar i { background: var(--accent); }
+@media (max-width: 1140px) {
+  .workspace-list { --workspace-columns: 25px minmax(130px, 1fr) 72px 80px 100px; }
+  .workspace-columns > :nth-child(2), .workspace-list .project-spend-bar { display: none; }
+  .workspace-columns, .workspace-list .project-row { gap: 8px; padding-inline: 14px; }
+}

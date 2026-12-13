@@ -116,16 +116,13 @@ describe("resolveTheme", () => {
 });
 
 describe("themeBackground", () => {
-  it("mixes 7% of the accent into the theme's ground, matching --bg", () => {
-    // #05080c with 7% of blue #2460ff: round(5*.93 + 36*.07) = 7, and so on.
-    expect(themeBackground("dark", "blue")).toBe("#070e1d");
-    expect(themeBackground("light", "blue")).toBe("#e1e9f8");
+  it("mixes 2% of the accent into the theme's ground, matching --bg", () => {
+    expect(themeBackground("dark", "blue")).toBe("#111419");
+    expect(themeBackground("light", "blue")).toBe("#f3f5fa");
   });
 
   it("mixes the picked hex when the accent is custom", () => {
-    // #05080c with 7% of #00c8ff: round(5*.93 + 0*.07) = 5, round(8*.93 + 200*.07) = 21,
-    // round(12*.93 + 255*.07) = 29.
-    expect(themeBackground("dark", "custom", "#00c8ff")).toBe("#05151d");
+    expect(themeBackground("dark", "custom", "#00c8ff")).toBe("#111619");
     // A missing or malformed hex falls back to the default custom colour.
     expect(themeBackground("dark", "custom", undefined)).toBe(themeBackground("dark", "custom", CUSTOM_ACCENT_DEFAULT));
     expect(themeBackground("dark", "custom", "garbage")).toBe(themeBackground("dark", "custom", CUSTOM_ACCENT_DEFAULT));

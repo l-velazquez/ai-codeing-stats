@@ -1,6 +1,6 @@
 import { ChevronRight, FolderCode } from "lucide-react";
-import { ProviderDots } from "@renderer/components/data/ProviderDots";
-import { compact, money } from "@renderer/format";
+import { ProviderMark } from "@renderer/components/ProviderMark";
+import { compact, money, ago } from "@renderer/format";
 import { openPath } from "@renderer/lib/bridge";
 import type { ProjectStat } from "@shared/types";
 import type { ProjectRepoMatch, RepoActivity } from "@shared/projectRepos";
@@ -21,18 +21,19 @@ function GithubCell({ github }: { github: ProjectGithub }) {
   );
 }
 
-export function ProjectRow({ project, maxCost, github }: { project: ProjectStat; maxCost: number; github?: ProjectGithub }) {
+export function ProjectRow({ project, maxCost, github, detailed = false }: { project: ProjectStat; maxCost: number; github?: ProjectGithub; detailed?: boolean }) {
   return (
     <button
       className={github === undefined ? "data-row project-row" : "data-row project-row project-row--github"}
-      onClick={() => void window.azulCode?.openPath(project.path)}
+      onClick={() => openPath(project.path)}
       disabled={!project.path || !window.azulCode}
       title={project.path || "No workspace path recorded"}
     >
       <div className="project-rank-icon"><FolderCode size={16} /></div>
       <div className="project-name"><strong>{project.name}</strong><span>{project.path || "Unassigned workspace"}</span></div>
-      <div className="project-spend-bar"><i style={{ width: `${Math.max(3, (project.cost / Math.max(0.01, maxCost)) * 100)}%` }} /></div>
-      <ProviderDots providers={project.providers} />
+      <div className="project-spend-bar"><i style={{ width: `${maxCost > 0 ? project.cost / maxCost * 100 : 0}%` }} /></div>
+      <div className="project-providers">{project.providers.map((provider) => <ProviderMark key={provider} provider={provider} small />)}</div>
+      {detailed && <div className="numeric-cell"><strong>{project.sessions}</strong><span>{ago(project.lastActive)}</span></div>}
       <div className="numeric-cell"><strong>{money(project.cost)}</strong><span>{compact(project.tokens)} tokens</span></div>
       {github === undefined ? null : <GithubCell github={github} />}
       <ChevronRight className="row-chevron" size={15} />

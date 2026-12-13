@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Info } from "lucide-react";
 import { useThemePreference } from "@renderer/hooks/useThemePreference";
-import { PAGES, type PageId } from "@renderer/app/routes";
+import type { PageId } from "@renderer/app/routes";
 import { Sidebar } from "@renderer/components/shell/Sidebar";
 import { TopBar } from "@renderer/components/shell/TopBar";
 import { ErrorState } from "@renderer/components/primitives/ErrorState";
@@ -25,12 +25,12 @@ import { ProjectsPage } from "@renderer/pages/ProjectsPage";
 import { SessionsPage } from "@renderer/pages/SessionsPage";
 import { GithubPage } from "@renderer/pages/GithubPage";
 import { SettingsSheet } from "@renderer/components/settings/SettingsSheet";
-import { dateTime } from "@renderer/format";
 
 
 function AppInner() {
   const reduceMotion = useReducedMotion();
   const [page, setPage] = useState<PageId>("overview");
+  const scroll = useRef<HTMLDivElement>(null);
   const { range, setRange } = useRange();
   const [connectingClaude, setConnectingClaude] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(() => new URLSearchParams(window.location.search).get("settings") === "open");
@@ -97,6 +97,7 @@ function AppInner() {
         <TopBar
           page={page}
           range={range}
+          updatedAt={page === "github" ? undefined : snapshot?.generatedAt}
           onRangeChange={setRange}
           theme={theme}
           onThemeChange={setTheme}
@@ -104,18 +105,8 @@ function AppInner() {
           onToggleSidebar={toggleSidebar}
         />
 
-        <div className="content-scroll">
+        <div className="content-scroll" ref={scroll}>
           <div className="content-container">
-            <div className="page-heading">
-              <div><h1>{PAGES[page].label}</h1></div>
-              {snapshot ? (
-                <div className="last-scanned">
-                  <span className="status-dot status-dot--connected" />
-                  <div><strong>Live local data</strong><span>Updated {dateTime(snapshot.generatedAt)}</span></div>
-                </div>
-              ) : null}
-            </div>
-
             {error && snapshot ? (
               <div className="warning-banner" role="alert">
                 <Info size={15} /><span>{error}</span>
@@ -136,7 +127,7 @@ function AppInner() {
             ) : null}
 
             {status === "ready" && snapshot ? (
-              <AnimatePresence mode="wait">
+              <AnimatePresence mode="wait" onExitComplete={() => { if (scroll.current) scroll.current.scrollTop = 0; }}>
                 <motion.div className="page-content" key={page} initial={reduceMotion ? false : { opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={reduceMotion ? { opacity: 1 } : { opacity: 0, y: -3 }} transition={{ duration: reduceMotion ? 0 : 0.18 }}>
                   {page === "overview" ? <OverviewPage
                       snapshot={snapshot}

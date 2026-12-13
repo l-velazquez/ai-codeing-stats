@@ -4,12 +4,14 @@ import { fetchSystemChecks } from "@renderer/lib/bridge";
 
 export function useSystemChecks() {
   const [snapshot, setSnapshot] = useState<SystemCheckSnapshot | null>(null);
-  const [checking, setChecking] = useState(false);
+  const [checking, setChecking] = useState(true);
 
   const reload = useCallback(async () => {
     setChecking(true);
     try {
       setSnapshot(await fetchSystemChecks());
+    } catch {
+      setSnapshot(null);
     } finally {
       setChecking(false);
     }

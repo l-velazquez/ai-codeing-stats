@@ -1,4 +1,5 @@
 import { EMPTY_TOKENS } from "../../shared/tokenMath";
+import { localDayKey } from "./format";
 import { demoState } from "./lib/demoState";
 import type { Provider, RangeKey, StatsSnapshot, TokenTotals } from "../../shared/types";
 
@@ -140,11 +141,11 @@ export function demoSnapshot(range: RangeKey, since?: number): StatsSnapshot {
     const quiet = index % 7 === 0 || index % 7 === 6 ? 0.3 : 1;
     const cost = Math.max(0, wave * quiet);
     return {
-      date: new Date(now - (days - index - 1) * DAY).toISOString().slice(0, 10),
+      date: localDayKey(new Date(now - (days - index - 1) * DAY)),
       cost,
       tokens: Math.round(cost * 890_000),
       sessions: Math.max(0, Math.round(cost * 1.5)),
-      byProvider: { codex: cost * 0.47, claude: cost * 0.45, opencode: cost * 0.08 },
+      byProvider: { codex: cost * 0.51, claude: cost * 0.43, opencode: cost * 0.06 },
     };
   });
   const summaryTokens = tokens(9_482_400, 57_324_000, 1_249_800, 504_100);

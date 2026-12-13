@@ -1,43 +1,38 @@
 import { CreditCard, RefreshCw } from "lucide-react";
 import { ProviderMark } from "@renderer/components/ProviderMark";
-import { RANGE_LABELS } from "@renderer/components/shell/RangeControl";
-import { PROVIDERS, compact, money, relative } from "@renderer/format";
+import { isLive } from "@renderer/lib/allowance";
+import { allowanceIsStale } from "@shared/menuBar";
+import { PROVIDERS, ago } from "@renderer/format";
 import { AllowanceMeter } from "@renderer/components/allowance/AllowanceMeter";
-import type { StatsSnapshot, SubscriptionUsage } from "@shared/types";
+import type { SubscriptionUsage } from "@shared/types";
 
 export function SubscriptionCard({
   usage,
-  snapshot,
   connectingClaude,
   onConnectClaude,
 }: {
   usage: SubscriptionUsage;
-  snapshot: StatsSnapshot;
   connectingClaude: boolean;
   onConnectClaude: () => void;
 }) {
-  const activity = snapshot.providers.find((provider) => provider.provider === usage.provider);
-  const isLive = usage.state === "live" && usage.windows.length > 0;
-  const captured = usage.updatedAt === null ? null : relative(usage.updatedAt);
-  const capturedAt = captured === null ? null : captured === "now" ? "Captured just now" : `Captured ${captured} ago`;
+  const connected = isLive(usage);
+  const stale = usage.windows.some((window) => allowanceIsStale(usage, window, Date.now()));
+  const status = !connected ? "Activity only" : stale ? "Last report" : "Live";
   return (
-    <section className={`panel subscription-card${isLive ? "" : " subscription-card--unavailable"}`}>
+    <section className="panel subscription-card" aria-label={PROVIDERS[usage.provider].label}>
       <div className="subscription-header">
         <div className="subscription-identity">
           <ProviderMark provider={usage.provider} />
           <div><strong>{PROVIDERS[usage.provider].label}</strong><span>{usage.plan ? `${usage.plan} plan` : "Subscription"}</span></div>
         </div>
-        <span className={`subscription-state subscription-state--${isLive ? "live" : "unavailable"}`}>
-          <i />{isLive ? "Live allowance" : "Activity only"}
+        <span className="subscription-state" title={usage.detail}>
+          <i className={connected && !stale ? "status-dot status-dot--connected" : "status-dot"} />
+          {status}{connected && usage.updatedAt !== null ? ` · ${ago(usage.updatedAt)}` : ""}
         </span>
       </div>
 
-      {isLive ? (
+      {connected ? (
         <div className="allowance-list">
-          {/* The same meter the home screen uses. This markup was duplicated
-              inline, so these bars painted the accent gradient at every level
-              while the home screen coloured by pressure -- one window read as
-              two different states depending on which page you were on. */}
           {usage.windows.map((window) => (
             <AllowanceMeter key={`${window.label}:${window.windowMinutes}`} window={window} />
           ))}
@@ -54,16 +49,6 @@ export function SubscriptionCard({
           ) : null}
         </div>
       )}
-
-      <div className="subscription-activity">
-        <div><span>Local activity</span><strong>{compact(activity?.tokens ?? 0)}</strong><small>tokens · {RANGE_LABELS[snapshot.range].toLowerCase()}</small></div>
-        <div><span>Sessions</span><strong>{activity?.sessions ?? 0}</strong><small>measured locally</small></div>
-        <div><span>API equivalent</span><strong>{money(activity?.cost ?? 0)}</strong><small>not your plan bill</small></div>
-      </div>
-      <div className="subscription-foot">
-        <span>{capturedAt ?? (usage.capture?.state === "waiting" ? "Status line connected" : "Waiting for setup")}</span>
-        {isLive ? <span>{usage.detail}</span> : null}
-      </div>
     </section>
   );
 }

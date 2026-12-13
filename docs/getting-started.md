@@ -46,7 +46,7 @@ Open `http://localhost:4317`. This uses generated demo data, not your local agen
 ## Get your first real data
 
 1. Run a session in Codex, Claude Code, or OpenCode under the same macOS user running azul-code.
-2. Open azul-code and choose Refresh. Use **Settings → Data sources** to inspect detected locations and status.
+2. Open azul-code and choose Refresh. Use **Settings → Sources → Data sources** to inspect detected locations and status.
 3. Select **All** if your activity falls outside the default 30-day range.
 4. For Claude subscription allowance, choose **Connect Claude Code** on Overview or Plans. Start or resume Claude Code, accept its trust prompt if shown, and send a message. Refresh after its next assistant response.
 

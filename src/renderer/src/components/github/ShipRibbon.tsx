@@ -30,12 +30,12 @@ export function ShipRibbon({
   const { commits, pullRequests, activeDays } = data.totals;
 
   return (
-    <section className="panel ship-ribbon" aria-label="Month at a glance">
+    <section className="ship-ribbon" aria-label="Month at a glance">
       <div className="ship-headline">
         <div className="ship-figure">
-          <span>Shipped</span>
+          <span>Commits</span>
           <strong>{commits}</strong>
-          <small>{commits === 1 ? "Commit" : "Commits"} across {plural(data.totals.repos, "project")}</small>
+          <small>Across {plural(data.totals.repos, "project")}</small>
         </div>
         <div className="ship-figure">
           <span>Pull requests</span>
@@ -45,21 +45,21 @@ export function ShipRibbon({
         <div className="ship-figure">
           <span>Active days</span>
           <strong>{activeDays}<em>/{data.days.filter((day) => day.date <= todayKey).length}</em></strong>
-          <small>Days with a commit or pull request</small>
+          <small>Commit or pull request</small>
         </div>
         <div className="ship-figure ship-figure--spend">
           <span>AI spend</span>
           <strong>{money(insights.aiCost)}</strong>
-          <small>{plural(insights.aiSessions, "session")} on this Mac</small>
+          <small>{plural(insights.aiSessions, "session")}</small>
         </div>
       </div>
 
       <ShipStrips days={data.days} spend={spend} todayKey={todayKey} onJump={onJump} />
       <div className="ship-legend">
         <span><i className="ship-key ship-key--commit" />Commits</span>
-        <span><i className="ship-key ship-key--pr" />Pull request, filled once merged</span>
+        <span><i className="ship-key ship-key--pr" />Pull request · filled if merged</span>
         <span><i className="ship-key ship-key--spend" />AI spend</span>
-        <span className="ship-legend-hint">Each strip is scaled to its own peak · click a day to jump to it</span>
+        <span className="ship-legend-hint">Select an active day to see details</span>
       </div>
     </section>
   );

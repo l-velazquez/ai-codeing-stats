@@ -52,7 +52,7 @@ export function DayCard({ day, ai, copyState, onCopy, expanded = true, onToggle 
   const groups = groupByProject(day);
   const bodyId = `gh-day-body-${day.date}`;
   return (
-    <div className={expanded ? "panel gh-day" : "panel gh-day is-collapsed"} id={`gh-day-${day.date}`}>
+    <div className={expanded ? "gh-day" : "gh-day is-collapsed"} id={`gh-day-${day.date}`}>
       <div className="gh-day-head">
         <button
           className="gh-day-title"

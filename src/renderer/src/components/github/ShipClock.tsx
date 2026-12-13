@@ -16,7 +16,7 @@ export function ShipClock({ insights }: { insights: ContributionInsights }) {
     : `Mostly ${WEEKDAYS[busiestWeekday ?? 0]}s around ${hourLabel(peakHour ?? 0)}`;
   return (
     <div className="panel ship-clock">
-      <CardTitle action={<span className="muted-label">{summary}</span>}>When you ship</CardTitle>
+      <CardTitle action={<span className="muted-label">{summary}</span>}>Commit times</CardTitle>
       <div className="ship-clock-grid" role="table" aria-label="Commits by weekday and hour">
         {punch.map((row, weekday) => (
           <div className="ship-clock-row" role="row" key={weekday}>

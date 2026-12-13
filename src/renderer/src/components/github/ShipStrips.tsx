@@ -33,7 +33,7 @@ export function ShipStrips({
   onJump: (date: string) => void;
   compact?: boolean;
 }) {
-  const commitPeak = Math.max(1, ...days.map((day) => day.commits));
+  const commitPeak = Math.max(0, ...days.map((day) => day.commits));
   const costPeak = Math.max(0, ...days.map((day) => spend.get(day.date)?.cost ?? 0));
   const hasSpend = costPeak > 0;
   return (
@@ -75,7 +75,7 @@ export function ShipStrips({
                   if (hasCard) onJump(day.date);
                 }}
                 style={{
-                  "--commit": day.commits / commitPeak,
+                  "--commit": commitPeak ? day.commits / commitPeak : 0,
                   "--cost": hasSpend ? cost / costPeak : 0,
                 } as CSSProperties}
               >

@@ -1,32 +1,35 @@
-import { Sparkles } from "lucide-react";
-import { ProviderMark } from "@renderer/components/ProviderMark";
-import { CardTitle } from "@renderer/components/primitives/CardTitle";
 import { PROVIDERS, compact, money, percent } from "@renderer/format";
 import type { Provider, StatsSnapshot } from "@shared/types";
 
-export function ProviderBreakdown({ snapshot }: { snapshot: StatsSnapshot }) {
-  const max = Math.max(0.01, snapshot.summary.cost);
+export function ProviderBreakdown({
+  snapshot,
+  highlight,
+  onHighlight,
+}: {
+  snapshot: StatsSnapshot;
+  highlight: Provider | null;
+  onHighlight: (provider: Provider | null) => void;
+}) {
+  const total = snapshot.summary.cost;
+  if (!snapshot.providers.length) return null;
   return (
-    <div className="panel provider-panel">
-      <CardTitle action={<span className="muted-label">share</span>}>Providers</CardTitle>
-      <div className="provider-stack" aria-label="Provider cost distribution">
-        {snapshot.providers.map((provider) => (
-          <i
-            key={provider.provider}
-            style={{ width: `${(provider.cost / max) * 100}%`, background: PROVIDERS[provider.provider].color }}
-          />
-        ))}
-      </div>
-      <div className="provider-list">
-        {snapshot.providers.map((provider) => (
-          <div className="provider-item" key={provider.provider}>
-            <ProviderMark provider={provider.provider} />
-            <div><strong>{PROVIDERS[provider.provider].label}</strong><span>{provider.sessions} sessions · {compact(provider.tokens)} tokens</span></div>
-            <div className="provider-value"><strong>{money(provider.cost)}</strong><span>{percent(provider.cost / max)}</span></div>
-          </div>
-        ))}
-      </div>
-      <div className="provider-footnote"><Sparkles size={13} /><span>Caching avoided an estimated <strong>{money(snapshot.summary.savings)}</strong> in input processing.</span></div>
+    <div className="provider-legend" role="group" aria-label="Highlight a provider in the daily chart">
+      {snapshot.providers.map(({ provider, cost, sessions, tokens }) => {
+        const active = highlight === provider;
+        const label = PROVIDERS[provider].label;
+        return (
+          <button
+            key={provider}
+            aria-pressed={active}
+            onClick={() => onHighlight(active ? null : provider)}
+            title={active ? "Show all providers" : `Highlight ${label} in the chart`}
+          >
+            <span><i className={`series series--${provider}`} />{label}</span>
+            <strong>{money(cost)} <small>{total > 0 ? percent(cost / total) : "—"}</small></strong>
+            <small>{sessions} {sessions === 1 ? "session" : "sessions"} · {compact(tokens)} tokens</small>
+          </button>
+        );
+      })}
     </div>
   );
 }

@@ -130,6 +130,11 @@ export function MenuBarView({ state, now, github = { state: "loading" }, onRefre
           const provider = summary.providers.find((item) => item.provider === source.provider);
           return <div className="menubar-provider-row" key={source.provider}>
             <ProviderMark provider={source.provider} /><span>{PROVIDERS[source.provider].label}</span>
+            <span className="menubar-share" aria-hidden="true">
+              {today && source.state === "connected" && summary.cost > 0 && (
+                <i className={`series--${source.provider}`} style={{ width: `${(provider?.cost ?? 0) / summary.cost * 100}%` }} />
+              )}
+            </span>
             <strong>{source.state === "connected" && today ? money(provider?.cost ?? 0) : "—"}</strong>
             <small>{source.state === "connected" ? "" : source.state === "error" ? "Read error" : "Not connected"}</small>
           </div>;

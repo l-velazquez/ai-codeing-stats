@@ -1,16 +1,16 @@
-.runway { padding: var(--pad-panel); display: grid; gap: var(--space-3); }
+.runway { padding: var(--pad-panel); display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; box-shadow: none; }
 .runway-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
 .runway-identity { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .runway-identity > div { display: grid; gap: 2px; min-width: 0; }
 .runway-identity strong { font-size: var(--text-md); font-weight: 600; }
-.runway-identity span { color: var(--muted); font-size: var(--text-xs); }
+.runway-identity div span { color: var(--muted); font-size: var(--text-sm); }
 
 /* Set in the UI face, not the figure face: this is a phrase with a number in
    it, and mono is reserved for numbers that have to line up in a column. The
    tabular figures still matter -- the duration reflows every minute. */
-.runway-figure { font-size: var(--text-5xl); line-height: 1.02; font-weight: 600; letter-spacing: -.045em; color: var(--text); font-variant-numeric: tabular-nums; }
+.runway-figure { font-size: 26px; margin-top: 5px; line-height: 1.02; font-weight: 600; letter-spacing: -.045em; color: var(--text); font-variant-numeric: tabular-nums; }
 .runway:not([data-pressure="comfortable"]) .runway-figure { color: var(--meter); }
-.runway-sentence { margin: 0; color: var(--text-2); font-size: var(--text-md); line-height: 1.5; max-width: 68ch; }
+.runway-sentence { margin: 0; color: var(--text-2); font-size: var(--text-md); line-height: 1.4; max-width: 68ch; }
 
 .runway-chart { position: relative; margin-top: var(--space-1); }
 .runway-chart svg { display: block; width: 100%; overflow: visible; }
@@ -26,18 +26,10 @@
 .runway-limit-label { fill: var(--muted); font-size: var(--text-xs); font-family: var(--font-figure); }
 .runway-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: var(--text-xs); margin-top: 5px; }
 
-.runway-others { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); overflow: hidden; }
-.runway-other { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; padding: 0 var(--space-3); border: 0; border-left: 1px solid var(--border); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; min-width: 0; }
-.runway-other:first-child { border-left: 0; }
-.runway-other:hover { background: var(--wash-2); }
-.runway-other > span { color: var(--text-2); font-size: var(--text-sm); white-space: nowrap; }
-.runway-other > small { color: var(--muted); font-size: var(--text-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.runway-other strong { margin-left: auto; color: var(--text-2); font-size: var(--text-sm); font-weight: 600; white-space: nowrap; }
+.runway-others { margin-top: auto; display: grid; border-top: 1px solid var(--border); padding-top: 8px; }
+.runway-other { display: flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 4px; margin: 0 -4px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font-size: var(--text-sm); cursor: pointer; }
+.runway-other:hover { background: var(--wash-4); }
+.runway-other small { color: var(--muted); font-size: inherit; }
+.runway-other strong { margin-left: auto; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .runway-other:not([data-pressure="comfortable"]) strong { color: var(--meter); }
-
-@media (max-width: 1120px) {
-  .runway-figure { font-size: var(--text-4xl); }
-  .runway-others { grid-auto-flow: row; }
-  .runway-other { border-left: 0; border-top: 1px solid var(--border); }
-  .runway-other:first-child { border-top: 0; }
-}
+.runway .allowance-meta { flex-wrap: wrap; gap: 4px; }
