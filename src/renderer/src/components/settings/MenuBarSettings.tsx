@@ -25,7 +25,7 @@ export function MenuBarSettings() {
   const disabled = !ready || saving;
   return <section className="panel settings-card">
     <CardTitle>Menu bar</CardTitle>
-    <p className="settings-intro">Keep usage a glance away. Updates every minute, even with the dashboard closed.</p>
+    <p className="settings-intro">Keep tracking usage when the dashboard is closed.</p>
     <div className="menubar-settings">
       <label><span>Show azul-code in the menu bar</span><input type="checkbox" checked={settings.menuBarEnabled} disabled={disabled}
         onChange={(event) => void update({ menuBarEnabled: event.target.checked })} /></label>

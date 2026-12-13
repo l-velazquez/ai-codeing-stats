@@ -19,21 +19,24 @@
 .menubar-content::-webkit-scrollbar { width: 7px; }
 .menubar-content::-webkit-scrollbar-thumb { background: var(--wash-6); border: 2px solid transparent; background-clip: content-box; border-radius: 99px; }
 .menubar-eyebrow { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
-.menubar-eyebrow > span:first-child { color: var(--text-2); text-transform: uppercase; letter-spacing: .09em; font-weight: 600; }
-.menubar-cost { margin: 8px 0 1px; font-family: var(--font-figure); font-size: 37px; font-weight: 500; letter-spacing: -.065em; overflow-wrap: anywhere; }
+.menubar-eyebrow > span:first-child { color: var(--text-2); font-weight: 600; font-size: 14px; }
+.menubar-cost { margin: 8px 0 1px; font-variant-numeric: tabular-nums; font-size: 36px; font-weight: 600; letter-spacing: -.05em; overflow-wrap: anywhere; }
 .menubar-cost-label { font-size: 12px; color: var(--text-2); }
 .menubar-cost-label span { color: var(--muted); margin-left: 4px; font-size: 11px; }
-.menubar-today-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 16px 0 9px; }
-.menubar-today-stats > .menubar-token-total { margin: 0; }
-.menubar-token-total { display: flex; justify-content: space-between; align-items: center; margin: 16px 0 9px; padding: 10px 12px; border: 1px solid var(--border); background: var(--panel); border-radius: 8px; color: var(--text-2); font-size: 12px; }
+.menubar-today-stats { display: grid; grid-template-columns: 1fr 1fr; margin: 16px 0 10px; border-block: 1px solid var(--border); padding: 10px 0; }
+.menubar-token-total { display: flex; justify-content: space-between; align-items: center; color: var(--text-2); font-size: 12px; }
+.menubar-token-total:first-child { border-right: 1px solid var(--border); padding-right: 16px; }
+.menubar-token-total:last-child { padding-left: 16px; }
 .menubar-token-total strong { color: var(--text); font-family: var(--font-figure); font-weight: 500; }
 .menubar-today p { margin: 0; font-size: 11px; color: var(--muted); }
 .menubar-providers { padding: 14px 0; border-bottom: 1px solid var(--border); }
-.menubar-provider-row { display: grid; grid-template-columns: 20px 1fr auto; align-items: center; column-gap: 9px; min-height: 31px; font-size: 12px; }
+.menubar-provider-row { display: grid; grid-template-columns: 20px 1fr 96px minmax(74px, auto); align-items: center; column-gap: 9px; min-height: 31px; font-size: 12px; }
 .menubar-provider-row .provider-mark, .menubar-provider-name .provider-mark { width: 19px; height: 19px; flex: 0 0 19px; }
-.menubar-provider-row strong { font-family: var(--font-figure); font-weight: 500; }
+.menubar-share { height: 4px; border-radius: 3px; background: var(--wash-6); overflow: hidden; }
+.menubar-share i { display: block; height: 100%; background: var(--series); border-radius: 3px; }
+.menubar-provider-row strong { text-align: right; font-family: var(--font-figure); font-weight: 500; }
 .menubar-provider-row small:not(:empty) { grid-column: 2 / -1; color: var(--muted); font-size: 11px; margin-bottom: 7px; }
-.menubar-subscriptions h2 { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .07em; margin: 17px 0 13px; }
+.menubar-subscriptions h2 { font-size: 14px; color: var(--text); margin: 17px 0 13px; }
 .menubar-allowance + .menubar-allowance { border-top: 1px solid var(--border); padding-top: 13px; margin-top: 14px; }
 .menubar-provider-name { display: flex; align-items: center; gap: 7px; font-size: 12px; }
 .menubar-provider-name > span:not(.provider-mark) { margin-left: auto; font-size: 11px; color: var(--muted); }
@@ -42,7 +45,7 @@
 .menubar-meter[data-pressure="tight"] { --meter: var(--warning); }
 .menubar-meter[data-pressure="critical"] { --meter: var(--danger); }
 .menubar-meter[data-stale="true"] { opacity: .7; }
-.menubar-meter > div:first-child { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-2); }
+.menubar-meter > div:first-child { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-2); }
 .menubar-meter strong { font-family: var(--font-figure); font-weight: 500; color: var(--text); }
 .menubar-track { height: 4px; border-radius: 4px; overflow: hidden; background: var(--border-strong); margin: 7px 0 4px; }
 .menubar-track i { display: block; height: 100%; border-radius: inherit; background: var(--meter); }

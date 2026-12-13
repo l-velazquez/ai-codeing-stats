@@ -27,9 +27,6 @@
 .provider-legend strong { font-size: 18px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .provider-legend small { color: var(--muted); font-size: var(--text-sm); font-weight: 400; letter-spacing: 0; }
 .provider-legend strong small { margin-left: 4px; }
-.overview-hero + .stat-rail { background: none; box-shadow: none; border-width: 1px 0; border-radius: 0; padding: 16px 0; }
-.overview-hero + .stat-rail > div { padding: 0 0 0 var(--pad-panel); min-height: 0; align-content: start; }
-.overview-hero + .stat-rail > div:first-child { padding: 0; }
 @media (max-width: 1100px) {
   .provider-legend { gap: 0; }
   .provider-legend small { font-size: var(--text-xs); }

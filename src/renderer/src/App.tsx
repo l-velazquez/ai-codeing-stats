@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Info } from "lucide-react";
 import { useThemePreference } from "@renderer/hooks/useThemePreference";
@@ -30,6 +30,7 @@ import { SettingsSheet } from "@renderer/components/settings/SettingsSheet";
 function AppInner() {
   const reduceMotion = useReducedMotion();
   const [page, setPage] = useState<PageId>("overview");
+  const scroll = useRef<HTMLDivElement>(null);
   const { range, setRange } = useRange();
   const [connectingClaude, setConnectingClaude] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(() => new URLSearchParams(window.location.search).get("settings") === "open");
@@ -96,7 +97,7 @@ function AppInner() {
         <TopBar
           page={page}
           range={range}
-          updatedAt={snapshot?.generatedAt}
+          updatedAt={page === "github" ? undefined : snapshot?.generatedAt}
           onRangeChange={setRange}
           theme={theme}
           onThemeChange={setTheme}
@@ -104,7 +105,7 @@ function AppInner() {
           onToggleSidebar={toggleSidebar}
         />
 
-        <div className="content-scroll">
+        <div className="content-scroll" ref={scroll}>
           <div className="content-container">
             {error && snapshot ? (
               <div className="warning-banner" role="alert">
@@ -126,7 +127,7 @@ function AppInner() {
             ) : null}
 
             {status === "ready" && snapshot ? (
-              <AnimatePresence mode="wait">
+              <AnimatePresence mode="wait" onExitComplete={() => { if (scroll.current) scroll.current.scrollTop = 0; }}>
                 <motion.div className="page-content" key={page} initial={reduceMotion ? false : { opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={reduceMotion ? { opacity: 1 } : { opacity: 0, y: -3 }} transition={{ duration: reduceMotion ? 0 : 0.18 }}>
                   {page === "overview" ? <OverviewPage
                       snapshot={snapshot}

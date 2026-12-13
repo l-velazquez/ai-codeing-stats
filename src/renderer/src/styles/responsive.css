@@ -8,16 +8,11 @@
   .activity-grid { grid-column: 2; grid-row: 1 / 3; grid-auto-rows: 14px; padding: 0; }
   .model-row { grid-template-columns: minmax(180px,1.3fr) .8fr .62fr .62fr; }
   .model-row > :last-child { display: none; }
-  .ship-headline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ship-legend-hint { margin-left: 0; width: 100%; }
-  .model-feature-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
-  .subscription-grid { grid-template-columns: 1fr; }
-  .gh-toolbar { flex-wrap: wrap; }
 }
 @media (max-width: 960px) {
   .overview-hero, .split-panels { grid-template-columns: minmax(0, 1fr); }
   .stat-rail, .todays-work-figures.recent-work-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 16px; }
   .stat-rail > div:nth-child(odd), .recent-work-figures > div:nth-child(odd) { border-left: 0; }
-  .overview-hero + .stat-rail > div:nth-child(odd), .recent-work-figures > div:nth-child(odd) { padding-left: 0; }
+  .stat-rail > div:nth-child(odd), .recent-work-figures > div:nth-child(odd) { padding-left: 0; }
   .topbar time { display: none; }
 }

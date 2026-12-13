@@ -22,11 +22,11 @@ Local usage analytics need no account or API key. Usage history stays on your Ma
 ## What you can see
 
 - **Overview & Plans:** remaining subscription allowance, reset times, usage pace, and API-equivalent cost.
-- **Models:** token totals, cache efficiency, and estimated cost by model.
-- **Projects & Sessions:** workspace breakdowns, a searchable session ledger, and 7-day, 30-day, 90-day, or all-time ranges.
+- **Models:** rank models by spend, tokens, or sessions and inspect each model’s token breakdown and cache savings.
+- **Projects & Sessions:** search workspaces by name or path, filter sessions by provider, and expand a session to inspect its models and token usage.
 - **Contributions:** monthly GitHub commits and pull requests beside each day's AI spend, your streak, AI cost per commit, when you usually ship, per-project totals, and a copyable invoice summary.
 - **Menu bar:** today's usage and remaining allowance without keeping the dashboard open.
-- **Settings:** data-source health, system checks, resource diagnostics, model prices kept current from [models.dev](https://models.dev), six accent colors or a custom one, and dark, light, or system appearance.
+- **Settings:** data-source health, system checks, resource diagnostics, model prices kept current from [models.dev](https://models.dev), seven appearance presets or a custom accent, and dark, light, or system appearance.
 
 <details>
 <summary><strong>Explore the Models view</strong></summary>
@@ -52,7 +52,7 @@ Keep today's API-equivalent cost, token totals, provider breakdown, and remainin
   <img src="docs/images/menu-bar.png" width="420" alt="azul-code menu bar companion showing today's usage, provider costs, remaining allowances, and dashboard and quit shortcuts" />
 </p>
 
-Choose cost, allowance, both, or icon only in **Settings → Menu bar**. Closing the dashboard keeps the companion running; **Quit azul-code** exits the app.
+Choose cost, allowance, both, or icon only in **Settings → General → Menu bar**. Closing the dashboard keeps the companion running; **Quit azul-code** exits the app.
 
 ## Install on your Mac
 

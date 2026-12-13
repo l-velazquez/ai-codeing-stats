@@ -1,4 +1,5 @@
-import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { GitHubMonthSnapshot, StatsSnapshot } from "@shared/types";
 import { EMPTY_TOKENS } from "@shared/tokenMath";
@@ -79,4 +80,22 @@ it("withholds ratios when period-specific spend cannot be read", async () => {
   const { result } = renderHook(() => useProjectCommits(snapshot));
   await waitFor(() => expect(result.current.state).toBe("error"));
   expect(result.current.byProject.size).toBe(0);
+});
+
+it("sorts and searches workspaces by path without changing the summary", async () => {
+  const snapshot = usage(null);
+  const other = { ...project, name: "api", path: "/sandbox/api", cost: 0, sessions: 3, lastActive: now + 1 };
+  render(<ProjectsPage snapshot={{ ...snapshot, projects: [project, other] }} />);
+  const rows = within(screen.getByRole("region", { name: "Workspace usage" }));
+  await rows.findByText("$30.00 / commit");
+  expect(rows.getAllByRole("button")[0]).toHaveTextContent("webapp");
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Sort projects" }), "recent");
+  expect(rows.getAllByRole("button")[0]).toHaveTextContent("api");
+  const search = screen.getByRole("textbox", { name: "Search by name or path" });
+  await userEvent.type(search, "SANDBOX");
+  expect(rows.queryByText("webapp")).not.toBeInTheDocument();
+  expect(screen.getByText("$30.00")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(search).toHaveFocus();
+  expect(rows.getAllByRole("button")).toHaveLength(2);
 });

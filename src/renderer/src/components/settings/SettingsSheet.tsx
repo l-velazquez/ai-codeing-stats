@@ -16,20 +16,18 @@ import { PricingSettings } from "./PricingSettings";
 
 type AppearanceProps = { theme: ThemePreference; setTheme: (theme: ThemePreference) => void; accent: AccentColor; setAccent: (accent: AccentColor) => void; customAccent: string; setCustomAccent: (hex: string) => void };
 
-function SettingsBody({ snapshot, theme, setTheme, accent, setAccent, customAccent, setCustomAccent }: { snapshot: StatsSnapshot } & AppearanceProps) {
-  const { snapshot: system, checking: checkingSystem, reload: loadSystemChecks } = useSystemChecks();
-
+function GeneralSettings({ theme, setTheme, accent, setAccent, customAccent, setCustomAccent }: AppearanceProps) {
   return (
     <div className="settings-layout">
       <section className="panel settings-card appearance-card">
-        <div className="appearance-mode"><div><CardTitle>Appearance</CardTitle><p className="settings-intro">Choose your mode and accent, or dial in any color with Custom. The Dock icon always stays azul blue.</p></div>
+        <div className="appearance-mode"><div><CardTitle>Appearance</CardTitle><p className="settings-intro">Choose how the dashboard and menu bar look.</p></div>
         <div className="theme-toggle">
           <button className={theme === "dark" ? "active" : ""} onClick={() => setTheme("dark")} aria-pressed={theme === "dark"}><Moon size={15} /> Dark</button>
           <button className={theme === "light" ? "active" : ""} onClick={() => setTheme("light")} aria-pressed={theme === "light"}><Sun size={15} /> Light</button>
           <button className={theme === "system" ? "active" : ""} onClick={() => setTheme("system")} aria-pressed={theme === "system"}><MonitorCog size={15} /> System</button>
         </div>
         </div>
-        <div className="accent-heading"><strong>Color theme</strong><span>Charts, highlights, and your app mark</span></div>
+        <div className="accent-heading"><strong>Accent color</strong><span>The Dock icon stays blue.</span></div>
         <div className="accent-options" role="group" aria-label="Color theme">
           {ACCENT_COLORS.map((color) => <button key={color} className="accent-option" data-accent={color} aria-pressed={accent === color} onClick={() => setAccent(color)}>
             <span className="accent-swatch"><BrandMark size={27} /></span>
@@ -43,9 +41,20 @@ function SettingsBody({ snapshot, theme, setTheme, accent, setAccent, customAcce
         {accent === "custom" ? <CustomAccentPicker value={customAccent} onChange={setCustomAccent} /> : null}
       </section>
       {(!window.azulCode || window.azulCode.platform === "darwin") ? <MenuBarSettings /> : null}
+    </div>
+  );
+}
+
+function SourceSettings({ snapshot }: { snapshot: StatsSnapshot }) {
+  const { snapshot: system, checking, reload } = useSystemChecks();
+  return (
+    <div className="settings-layout">
       <section className="panel settings-card">
         <div className="settings-section-head">
-          <div><CardTitle>System check</CardTitle><p className="settings-intro">See what this Mac has installed and what still needs attention. azul-code never installs command-line tools without you.</p></div>
+          <div><CardTitle>System check</CardTitle><p className="settings-intro">Check GitHub access and local command-line tools.</p></div>
+          <button className="text-action" disabled={checking} onClick={() => void reload()}>
+            <RefreshCw size={13} className={checking ? "spin" : ""} />Check again
+          </button>
         </div>
         <div className="system-check-list">
           {system?.checks.map((check) => (
@@ -55,9 +64,11 @@ function SettingsBody({ snapshot, theme, setTheme, accent, setAccent, customAcce
               <div className="system-check-detail"><span className={`status-dot system-dot--${check.state}`} /><strong>{check.state === "ready" ? "Ready" : check.state === "action" ? "Action needed" : check.id === "git" ? "Optional" : "Not found"}</strong><small>{check.detail}</small></div>
               <button className="text-action system-check-help" onClick={() => openUrl(check.helpUrl)}>{check.state === "ready" ? "Docs" : check.state === "action" ? "Set up" : "Install"}<ArrowUpRight size={11} /></button>
             </div>
-          )) ?? <div className="system-check-loading"><RefreshCw className="spin" size={13} /> Checking this Mac…</div>}
+          )) ?? (checking
+            ? <div className="system-check-loading"><RefreshCw className="spin" size={13} /> Checking this Mac…</div>
+            : <div className="system-check-loading" role="alert">System check failed. Select Check again to retry.</div>)}
         </div>
-        <div className="estimate-callout"><Info size={16} /><span>Contributions needs GitHub access, not the Git executable itself. Use an authenticated <strong>gh</strong> CLI or launch azul-code with <strong>GH_TOKEN</strong>. Git is shown because it is useful for local development.</span></div>
+        <div className="estimate-callout"><Info size={16} /><span>For Contributions, sign in with <strong>gh</strong> or launch azul-code with <strong>GH_TOKEN</strong>. Installing Git is optional.</span></div>
       </section>
       <section className="panel settings-card">
         <CardTitle>Data sources</CardTitle>
@@ -73,6 +84,14 @@ function SettingsBody({ snapshot, theme, setTheme, accent, setAccent, customAcce
           ))}
         </div>
       </section>
+    </div>
+  );
+}
+
+function EstimateSettings() {
+  return (
+    <div className="settings-layout">
+      <PricingSettings />
       <section className="panel settings-card">
         <CardTitle>Estimate method</CardTitle>
         <div className="method-grid">
@@ -80,41 +99,34 @@ function SettingsBody({ snapshot, theme, setTheme, accent, setAccent, customAcce
           <div><div className="method-icon"><CircleDollarSign size={17} /></div><strong>List prices</strong><p>Known models use standard public API token prices, kept current from models.dev unless you turn that off. Provider-reported cost wins when present.</p></div>
           <div><div className="method-icon"><HardDrive size={17} /></div><strong>On-device</strong><p>No account link, API key, analytics endpoint, or cloud database is required.</p></div>
         </div>
-        <div className="estimate-callout"><Info size={16} /><span>These are “what this would cost through the API” estimates. They are not your ChatGPT, Claude, or Cursor subscription bill.</span></div>
+        <div className="estimate-callout"><Info size={16} /><span>API estimates and monthly subscription charges are separate.</span></div>
       </section>
-      <PricingSettings />
-
     </div>
   );
 }
 
-export function SettingsSheet({
-  snapshot,
-  theme,
-  setTheme,
-  accent,
-  setAccent,
-  customAccent,
-  setCustomAccent,
-  onClose,
-}: {
+const SECTIONS = ["General", "Sources", "Pricing", "Diagnostics"] as const;
+
+export function SettingsSheet({ snapshot, onClose, ...appearance }: AppearanceProps & {
   snapshot: StatsSnapshot;
-  theme: ThemePreference;
-  setTheme: (theme: ThemePreference) => void;
   onClose: () => void;
-  accent: AccentColor;
-  setAccent: (accent: AccentColor) => void;
-  customAccent: string;
-  setCustomAccent: (hex: string) => void;
 }) {
-  const [tab, setTab] = useState<"general" | "diagnostics">("general");
+  const [tab, setTab] = useState<(typeof SECTIONS)[number]>("General");
   return (
     <Modal title="Settings" onClose={onClose}>
-      <div className="settings-tabs" role="tablist" aria-label="Settings sections">
-        <button role="tab" aria-selected={tab === "general"} onClick={() => setTab("general")}>General</button>
-        <button role="tab" aria-selected={tab === "diagnostics"} onClick={() => setTab("diagnostics")}>Diagnostics</button>
+      <nav className="settings-tabs" aria-label="Settings sections">
+        {SECTIONS.map((section) => (
+          <button key={section} aria-current={tab === section ? "page" : undefined} onClick={() => setTab(section)}>
+            {section}
+          </button>
+        ))}
+      </nav>
+      <div className="settings-content" key={tab}>
+        {tab === "General" && <GeneralSettings {...appearance} />}
+        {tab === "Sources" && <SourceSettings snapshot={snapshot} />}
+        {tab === "Pricing" && <EstimateSettings />}
+        {tab === "Diagnostics" && <Diagnostics />}
       </div>
-      {tab === "general" ? <SettingsBody snapshot={snapshot} theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent} customAccent={customAccent} setCustomAccent={setCustomAccent} /> : <Diagnostics />}
     </Modal>
   );
 }

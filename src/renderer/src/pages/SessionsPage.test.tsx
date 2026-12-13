@@ -66,3 +66,25 @@ it("shows an empty result without pagination when nothing matches", async () => 
   expect(screen.getByText("No matching sessions")).toBeInTheDocument();
   expect(screen.queryByRole("navigation", { name: "Session pages" })).not.toBeInTheDocument();
 });
+
+it("combines provider and text filters, resets pagination and totals all matching sessions", async () => {
+  const data = snapshot();
+  const sessions = data.sessions.map((session, index) => index === 0 ? { ...session, provider: "claude" as const } : session);
+  render(<SessionsPage snapshot={{ ...data, sessions }} />);
+  await userEvent.click(screen.getByRole("button", { name: "Next" }));
+  await userEvent.click(screen.getByRole("button", { name: "Codex" }));
+  expect(screen.getByText("Page 1 of 3")).toBeInTheDocument();
+  expect(screen.getByText("$119.00 API equivalent")).toBeInTheDocument();
+  await userEvent.type(screen.getByRole("textbox"), "GPT 6.1 Sol");
+  expect(screen.getByText("$1.00 API equivalent")).toBeInTheDocument();
+  const project = screen.getByText("work-101");
+  await userEvent.click(project);
+  expect(project.closest("details")).toHaveAttribute("open");
+  expect(screen.getByText("Cache savings")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+  expect(screen.getByText("No matching sessions")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("textbox"));
+  await userEvent.keyboard("{Escape}");
+  expect(screen.getByText("work-1")).toBeInTheDocument();
+  expect(screen.getByText("1 of 120 sessions")).toBeInTheDocument();
+});

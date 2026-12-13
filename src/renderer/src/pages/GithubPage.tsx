@@ -38,11 +38,11 @@ function insightStats(insights: ContributionInsights, isCurrentMonth: boolean, a
   const { streak, costPerCommit, spendOnlyDays } = insights;
   return [
     isCurrentMonth
-      ? { label: "Current streak", value: plural(streak.current, "day"), detail: `Longest this month: ${plural(streak.longest, "day")}` }
+      ? { label: "Current streak", value: plural(streak.current, "day"), detail: `Best this month · ${plural(streak.longest, "day")}` }
       : { label: "Longest streak", value: plural(streak.longest, "day"), detail: "Consecutive active days" },
-    { label: "AI cost per commit", value: costPerCommit === null ? "—" : money(costPerCommit), detail: "Spend ÷ commits on days with both" },
+    { label: "AI cost per commit", value: costPerCommit === null ? "—" : money(costPerCommit), detail: "On days with spend and commits" },
     { label: "Commits per active day", value: activeDays > 0 ? (commits / activeDays).toFixed(1) : "—", detail: `Over ${plural(activeDays, "active day")}` },
-    { label: "Spend-only days", value: String(spendOnlyDays), detail: spendOnlyDays > 0 ? "AI sessions ran, nothing was pushed" : "Every AI day reached GitHub" },
+    { label: "Spend-only days", value: String(spendOnlyDays), detail: spendOnlyDays > 0 ? "AI activity without a push" : "No unmatched days" },
   ];
 }
 
@@ -110,31 +110,14 @@ export function GithubPage({
 
   return (
     <div className="page-stack">
-      <section className="panel gh-toolbar">
+      <section className="gh-toolbar">
         <div className="month-nav">
           <button className="icon-button" onClick={() => step(-1)} title="Previous month" aria-label="Previous month"><ChevronLeft size={14} /></button>
-          <strong>{monthLabel(month)}</strong>
+          <h2>{monthLabel(month)}</h2>
           <button className="icon-button" disabled={month >= currentMonth} onClick={() => step(1)} title="Next month" aria-label="Next month"><ChevronRight size={14} /></button>
         </div>
         <div className="gh-toolbar-actions">
-          <button
-            className="order-toggle"
-            onClick={onToggleOrder}
-            title={newestFirst ? "Showing newest day first" : "Showing oldest day first"}
-            aria-label={`Day order: ${newestFirst ? "newest" : "oldest"} first. Activate to reverse.`}
-          >
-            {newestFirst ? <ArrowDownWideNarrow size={13} /> : <ArrowUpNarrowWide size={13} />}
-            {newestFirst ? "Newest first" : "Oldest first"}
-          </button>
-          <button
-            className="order-toggle"
-            onClick={() => setExpanded(allExpanded ? new Set() : new Set(activeDays.map((day) => day.date)))}
-            disabled={activeDays.length === 0}
-          >
-            {allExpanded ? <ChevronsDownUp size={13} /> : <ChevronsUpDown size={13} />}
-            {allExpanded ? "Collapse all" : "Expand all"}
-          </button>
-          {data && data.state === "ok" ? <span className="muted-label">fetched {ago(data.fetchedAt)} · @{data.login}</span> : null}
+          {data && data.state === "ok" ? <span className="muted-label">@{data.login} · fetched {ago(data.fetchedAt)}</span> : null}
           {data && data.state === "ok" ? (
             <InvoiceCopyPanel data={data} excluded={excluded} onExcludedChange={setExcluded} copyState={monthCopyState} onCopy={copyMonth} />
           ) : null}
@@ -144,7 +127,7 @@ export function GithubPage({
 
       {error ? <div className="warning-banner" role="alert"><Info size={15} /><span>{error}</span><button onClick={reload}>Try again</button></div> : null}
 
-      {data?.detail ? <div className="warning-banner warning-banner--soft"><Info size={15} /><span>{data.detail}</span></div> : null}
+      {data?.state === "ok" && data.detail ? <div className="warning-banner warning-banner--soft"><Info size={15} /><span>{data.detail}</span></div> : null}
 
       {loading && data === null ? (
         <div className="panel gh-loading">
@@ -174,12 +157,36 @@ export function GithubPage({
         <div className={stale ? "gh-content is-stale" : "gh-content"} aria-busy={stale}>
           <ShipRibbon data={data} spend={ai} insights={insights} todayKey={todayKey} onJump={jumpToDay} />
           {hasActivity ? <StatRail stats={insightStats(insights, month === currentMonth, data.totals.activeDays, data.totals.commits)} /> : null}
-          <section className="split-panels">
-            <div className="gh-days">
-              {activeDays.map((day) => (
-                <DayCard key={day.date} day={day} ai={ai} copyState={stateFor(day.date)} onCopy={copyDay} expanded={expanded.has(day.date)} onToggle={toggleDay} />
-              ))}
-              {activeDays.length === 0 ? <div className="panel"><EmptyState label="No GitHub activity recorded this month" /></div> : null}
+          <section className="gh-ledger">
+            <div className="gh-timeline">
+              <header className="report-heading">
+                <h2>Daily activity</h2>
+                <div className="report-tools">
+                  <button
+                    className="order-toggle"
+                    onClick={onToggleOrder}
+                    title={newestFirst ? "Showing newest day first" : "Showing oldest day first"}
+                    aria-label={`Day order: ${newestFirst ? "newest" : "oldest"} first. Activate to reverse.`}
+                  >
+                    {newestFirst ? <ArrowDownWideNarrow size={13} /> : <ArrowUpNarrowWide size={13} />}
+                    {newestFirst ? "Newest first" : "Oldest first"}
+                  </button>
+                  <button
+                    className="order-toggle"
+                    onClick={() => setExpanded(allExpanded ? new Set() : new Set(activeDays.map((day) => day.date)))}
+                    disabled={activeDays.length === 0}
+                  >
+                    {allExpanded ? <ChevronsDownUp size={13} /> : <ChevronsUpDown size={13} />}
+                    {allExpanded ? "Collapse all" : "Expand all"}
+                  </button>
+                </div>
+              </header>
+              <div className="gh-days panel">
+                {activeDays.map((day) => (
+                  <DayCard key={day.date} day={day} ai={ai} copyState={stateFor(day.date)} onCopy={copyDay} expanded={expanded.has(day.date)} onToggle={toggleDay} />
+                ))}
+                {activeDays.length === 0 ? <EmptyState label="No GitHub activity recorded this month" /> : null}
+              </div>
             </div>
             <div className="gh-side">
               <ShipClock insights={insights} />

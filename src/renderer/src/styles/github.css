@@ -1,11 +1,14 @@
-.gh-toolbar { min-height: 52px; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 8px 12px 8px 14px; }
-.month-nav { display: flex; align-items: center; gap: 10px; }
-.month-nav strong { font-size: 14px; font-weight: 600; letter-spacing: -.02em; min-width: 150px; text-align: center; }
-.gh-toolbar-actions { display: flex; align-items: center; gap: 8px; }
+.gh-toolbar, .gh-toolbar-actions, .month-nav { display: flex; align-items: center; gap: 12px; }
+.gh-toolbar { justify-content: space-between; flex-wrap: wrap; }
+.month-nav { gap: 6px; }
+.month-nav h2 { margin: 0; font-size: 21px; min-width: 174px; text-align: center; letter-spacing: -.035em; }
+.month-nav .icon-button { border: 1px solid var(--border); background: var(--panel); }
+.month-nav .icon-button:disabled { cursor: default; opacity: .4; }
+.gh-toolbar-actions .muted-label { font-size: var(--text-sm); }
 .copy-summary { height: 30px; display: flex; align-items: center; gap: 7px; padding: 0 12px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border)); border-radius: 8px; background: var(--accent-tint); color: var(--accent); font-size: var(--text-sm); font-weight: 600; cursor: pointer; white-space: nowrap; }
 .copy-summary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .copy-summary:disabled { opacity: .45; cursor: default; }
-.order-toggle { height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--wash-2); color: var(--muted); font-size: var(--text-xs); font-weight: 600; cursor: pointer; white-space: nowrap; }
+.order-toggle { height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--wash-2); color: var(--text-2); font-size: var(--text-sm); font-weight: 500; cursor: pointer; white-space: nowrap; }
 .order-toggle:hover { color: var(--text); background: var(--panel-hover); }
 
 .gh-loading, .gh-setup { min-height: 220px; display: grid; place-items: center; align-content: center; gap: 7px; text-align: center; padding: 20px; }
@@ -14,20 +17,26 @@
 .gh-setup code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: var(--text-md); color: var(--accent); background: var(--accent-tint); border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent); padding: 5px 10px; border-radius: 6px; margin: 4px 0 8px; }
 .gh-setup-actions { display: flex; align-items: center; gap: 14px; }
 
-.gh-days { display: flex; flex-direction: column; gap: var(--gap-card); min-width: 0; }
+.gh-ledger { display: grid; grid-template-columns: minmax(0, 1fr) clamp(274px, 32%, 375px); align-items: start; gap: var(--gap-section); margin-top: 4px; }
+.gh-timeline { min-width: 0; }
+.gh-timeline h2 { font-size: 16px; }
+.gh-days { overflow: hidden; box-shadow: none; margin-top: 12px; }
+.gh-day + .gh-day { border-top: 1px solid var(--border); }
+.gh-day:not(.is-collapsed) .gh-day-head { background: var(--wash-3); }
+.gh-side .panel { box-shadow: none; }
+.gh-side .card-title-row { flex-wrap: wrap; gap: 6px; }
+.gh-side .muted-label { font-size: var(--text-sm); }
 .gh-side { display: flex; flex-direction: column; gap: var(--gap-section); min-width: 0; }
 
 /* Month ribbon: two strips that share the day axis. Commits rise from the
    centre line, AI spend hangs below it, each scaled to its own peak. */
-.ship-ribbon { padding: var(--pad-panel); display: grid; gap: var(--space-5); }
-.ship-headline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); }
-.ship-figure { display: grid; gap: 3px; min-width: 0; padding-left: var(--space-3); border-left: 2px solid var(--accent); }
-.ship-figure--spend { border-left-color: var(--ship-spend); }
-.ship-figure span { color: var(--muted); font-size: var(--text-xs); }
-.ship-figure strong { font-family: var(--font-figure); font-size: 26px; font-weight: 500; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
-.ship-figure strong em { font-style: normal; color: var(--faint); font-size: 15px; margin-left: 2px; }
-.ship-figure small { color: var(--faint); font-size: var(--text-2xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
+.ship-ribbon { padding: 10px 0 2px; display: grid; gap: 20px; }
+.ship-headline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.ship-figure { display: grid; gap: 4px; min-width: 0; }
+.ship-figure span { color: var(--text-2); font-size: var(--text-md); }
+.ship-figure strong { font-size: clamp(27px, 2.6vw, 36px); font-weight: 600; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
+.ship-figure strong em { font-style: normal; color: var(--faint); font-size: 17px; margin-left: 3px; }
+.ship-figure small { color: var(--muted); font-size: var(--text-sm); }
 .ship-ribbon { --ship-spend: color-mix(in srgb, var(--text-2) 55%, transparent); --ship-pr: #9b7fe8; }
 .ship-plot { position: relative; padding-left: 74px; }
 .ship-axis-label { position: absolute; left: 0; width: 66px; display: grid; gap: 2px; }
@@ -44,7 +53,7 @@
 .ship-up, .ship-down { position: relative; display: flex; justify-content: center; }
 .ship-up { align-items: flex-end; flex-direction: column; justify-content: flex-end; align-items: center; gap: 3px; }
 .ship-down { align-items: flex-start; }
-.ship-up b, .ship-down b { display: block; width: min(10px, 62%); }
+.ship-up b, .ship-down b { display: block; width: min(18px, 68%); }
 .ship-up b { height: max(4px, calc(var(--commit) * 88px)); background: var(--accent); border-radius: 4px 4px 1px 1px; }
 .ship-down b { height: max(3px, calc(var(--cost) * 48px)); background: var(--ship-spend); border-radius: 1px 1px 4px 4px; }
 .ship-up::after, .ship-down::before { content: ""; position: absolute; left: -2px; right: -2px; height: 1px; background: var(--border); }
@@ -68,7 +77,7 @@
 .ship-key--commit { background: var(--accent); }
 .ship-key--spend { background: var(--ship-spend); }
 .ship-key--pr { border-radius: 50%; background: var(--ship-pr); }
-.ship-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding-left: 74px; color: var(--muted); font-size: var(--text-2xs); }
+.ship-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding-left: 74px; color: var(--muted); font-size: var(--text-sm); }
 .ship-legend > span { display: flex; align-items: center; gap: 6px; }
 .ship-legend-hint { margin-left: auto; color: var(--faint); }
 
@@ -101,12 +110,12 @@
 .gh-day-title:disabled { cursor: default; grid-template-columns: minmax(0, 1fr); }
 .gh-day-title:hover:not(:disabled) { background: var(--wash-2); }
 .gh-day-title strong { font-size: var(--text-md); font-weight: 600; }
-.gh-day-title span { grid-column: -2; font-size: var(--text-2xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gh-day-title span { grid-column: -2; font-size: var(--text-sm); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gh-day-title em { font-style: normal; color: var(--faint); }
 .gh-day-chevron { grid-row: span 2; color: var(--muted); transition: transform .15s ease; }
 .gh-day:not(.is-collapsed) .gh-day-chevron { transform: rotate(90deg); }
 .gh-day.is-collapsed .gh-day-head { border-bottom: 0; }
-.gh-ai-chip { margin-left: auto; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 99px; border: 1px solid var(--border); color: var(--muted); font-size: var(--text-2xs); white-space: nowrap; }
+.gh-ai-chip { margin-left: auto; display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: var(--text-sm); white-space: nowrap; }
 .gh-ai-chip svg { color: var(--accent); }
 .gh-day-head > .text-action { margin-left: auto; white-space: nowrap; }
 .gh-ai-chip + .text-action { margin-left: 0; }
@@ -117,13 +126,13 @@
 .gh-repo-name svg { color: var(--muted); }
 .gh-repo-name span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gh-repo-name small { flex: none; margin-left: auto; white-space: nowrap; color: var(--muted); background: var(--wash-4); border-radius: 5px; padding: 1px 6px; font-size: var(--text-2xs); font-variant-numeric: tabular-nums; }
-.gh-commit { width: 100%; display: grid; grid-template-columns: 64px minmax(0, 1fr) 14px; align-items: center; gap: 10px; min-height: 27px; border: 0; background: transparent; text-align: left; border-radius: 6px; padding: 2px 6px; cursor: pointer; }
+.gh-commit { width: 100%; display: grid; grid-template-columns: 72px minmax(0, 1fr) 14px; align-items: center; gap: 10px; min-height: 31px; border: 0; background: transparent; text-align: left; border-radius: 6px; padding: 2px 6px; cursor: pointer; }
 .gh-commit:hover { background: var(--wash-2); }
 .gh-commit-time { color: var(--muted); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.gh-commit strong { font-size: var(--text-sm); font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gh-commit strong { font-size: var(--text-md); font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gh-commit > svg { color: var(--faint); opacity: 0; }
 .gh-commit:hover > svg { opacity: 1; }
-.gh-commit--pr { grid-template-columns: 64px minmax(0, 1fr) auto; }
+.gh-commit--pr { grid-template-columns: 72px minmax(0, 1fr) auto; }
 .gh-pr-badge { height: 16px; display: inline-flex; align-items: center; padding: 0 6px; border-radius: 99px; font-size: var(--text-3xs); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--border); }
 .gh-pr-badge--merged { color: color-mix(in srgb, #9b7fe8 80%, var(--text)); border-color: color-mix(in srgb, #9b7fe8 30%, transparent); background: color-mix(in srgb, #9b7fe8 10%, transparent); }
 /* The KPI row and the panels below it are siblings in a plain div, which
@@ -151,7 +160,7 @@
 .invoice-repo span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .invoice-repo small { color: var(--faint); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; }
 .invoice-format { display: grid; grid-template-columns: 1fr 1fr; padding: 3px; gap: 3px; border-radius: var(--radius-sm); background: var(--wash-3); }
-.invoice-format button { height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: var(--text-xs); font-weight: 600; cursor: pointer; }
+.invoice-format button { height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font-size: var(--text-sm); font-weight: 500; cursor: pointer; }
 .invoice-format button.is-active { background: var(--panel); color: var(--text); box-shadow: var(--elev-1); }
 .invoice-panel-note { margin: 0; color: var(--faint); font-size: var(--text-2xs); line-height: 1.45; }
 .invoice-panel-copy { justify-content: center; height: 34px; }
@@ -163,3 +172,9 @@
 .ship-plot--compact .ship-day { grid-template-rows: 64px 20px 36px; }
 .ship-plot--compact .ship-up b { height: max(4px, calc(var(--commit) * 58px)); width: min(14px, 50%); }
 .ship-plot--compact .ship-down b { height: max(3px, calc(var(--cost) * 32px)); width: min(14px, 50%); }
+
+@media (max-width: 1130px) {
+  .gh-ledger { grid-template-columns: minmax(0, 1fr); }
+  .gh-side { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
+  .ship-legend { padding-left: 0; }
+}
