@@ -1,0 +1,279 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * Runs the real fetch against a local server, so timeouts, resets, and stalled
+ * bodies come from the network stack rather than from a mock of it. Timeouts
+ * run 25 times faster than in the app.
+ */
+const SPEEDUP = 25;
+const MONTH = "2026-09";
+const OTHER_MONTH = "2026-08";
+
+type Kind = "user" | "list" | "commits" | "prs";
+type Fault = "hang" | "reset" | "stall" | "midreset" | "limited" | number;
+
+let server: Server;
+let repoCount: number;
+let latency: number;
+/** Returns the fault for a request, given how many of its kind came before it. */
+let fault: (kind: Kind, index: number, path: string) => Fault | null;
+let requests: Record<Kind, number>;
+let open: number;
+let peakOpen: number;
+let clock: number;
+let fetchGithubMonth: typeof import("./github").fetchGithubMonth;
+
+const total = () => Object.values(requests).reduce((sum, count) => sum + count, 0);
+const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function kindOf(path: string): Kind {
+  if (path === "/user") return "user";
+  if (path === "/user/repos") return "list";
+  return path.startsWith("/repos/") ? "commits" : "prs";
+}
+
+function answer(kind: Kind, url: URL): unknown {
+  if (kind === "user") return { login: "octo" };
+  if (kind === "prs") return { items: [] };
+  if (kind === "list") {
+    const from = (Number(url.searchParams.get("page")) - 1) * 100;
+    return Array.from({ length: Math.min(100, Math.max(0, repoCount - from)) }, (_, index) => ({
+      full_name: `acme/repo-${from + index}`,
+      pushed_at: "2026-09-20T12:00:00Z",
+    }));
+  }
+  const date = new Date(Date.parse(url.searchParams.get("since") ?? "") + 36 * 3_600_000).toISOString();
+  return [{ sha: "abc1234", html_url: "https://github.com/acme/x", commit: { message: "Change", author: { name: "o", date }, committer: null } }];
+}
+
+function handle(request: IncomingMessage, response: ServerResponse): void {
+  const url = new URL(request.url ?? "/", "http://localhost");
+  const kind = kindOf(url.pathname);
+  const failure = fault(kind, requests[kind]++, url.pathname);
+  open += 1;
+  peakOpen = Math.max(peakOpen, open);
+  response.on("close", () => { open -= 1; });
+  if (failure === "hang") return;
+  if (failure === "reset") return void request.socket.destroy();
+  setTimeout(() => {
+    if (typeof failure === "number") return void response.writeHead(failure).end('{"message":"Failed"}');
+    if (failure === "limited") return void response.writeHead(403, { "x-ratelimit-remaining": "0" }).end('{"message":"API rate limit exceeded"}');
+    const body = JSON.stringify(answer(kind, url));
+    response.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
+    if (failure === "stall" || failure === "midreset") {
+      response.write(body.slice(0, 5));
+      if (failure === "midreset") setTimeout(() => request.socket.destroy(), 5);
+      return;
+    }
+    response.end(body);
+  }, latency);
+}
+
+beforeEach(async () => {
+  repoCount = 3;
+  latency = 0;
+  fault = () => null;
+  requests = { user: 0, list: 0, commits: 0, prs: 0 };
+  open = 0;
+  peakOpen = 0;
+  server = createServer(handle);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const root = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const realFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => realFetch(url.replace("https://api.github.com", root), init));
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => realTimeout(ms / SPEEDUP));
+  clock = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => clock);
+  vi.stubEnv("GITHUB_TOKEN", "synthetic-token");
+  vi.resetModules();
+  ({ fetchGithubMonth } = await import("./github"));
+});
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  server.closeAllConnections();
+  await new Promise((resolve) => server.close(resolve));
+});
+
+describe("sharing one fetch", () => {
+  it("gives overlapping callers the same fetch", async () => {
+    latency = 10;
+    const results = await Promise.all(Array.from({ length: 10 }, () => fetchGithubMonth(MONTH)));
+    expect(new Set(results).size).toBe(1);
+    expect(results[0].totals.commits).toBe(3);
+    expect(requests).toEqual({ user: 1, list: 1, commits: 3, prs: 1 });
+  });
+
+  it("keeps different months apart", async () => {
+    latency = 10;
+    const [september, august] = await Promise.all([fetchGithubMonth(MONTH), fetchGithubMonth(OTHER_MONTH)]);
+    expect([september.month, august.month]).toEqual([MONTH, OTHER_MONTH]);
+    expect([september.totals.commits, august.totals.commits]).toEqual([3, 3]);
+    expect(requests.user).toBe(2);
+  });
+
+  it("does not let one month's failure affect another", async () => {
+    let firstUser = true;
+    fault = (kind) => (kind === "user" && firstUser ? ((firstUser = false), 502) : null);
+    const [september, august] = await Promise.allSettled([fetchGithubMonth(MONTH), fetchGithubMonth(OTHER_MONTH)]);
+    expect([september.status, august.status].sort()).toEqual(["fulfilled", "rejected"]);
+  });
+});
+
+describe("refresh during a fetch", () => {
+  it("replaces an automatic fetch and hands its callers the new result", async () => {
+    repoCount = 60;
+    latency = 10;
+    const automatic = fetchGithubMonth(MONTH);
+    while (requests.commits < 12) await settle(2);
+    const before = requests.commits;
+    const pressed = fetchGithubMonth(MONTH, true);
+    expect(await automatic).toBe(await pressed);
+    expect(requests.user).toBe(2);
+    // The replaced fetch stopped instead of reading its remaining repositories.
+    expect(requests.commits).toBeLessThanOrEqual(before + 6 + 60);
+    expect((await pressed).totals.commits).toBe(60);
+    const settled = total();
+    expect(await fetchGithubMonth(MONTH)).toBe(await pressed);
+    expect(total()).toBe(settled);
+  });
+
+  it("queues one follow-up for any number of presses", async () => {
+    latency = 10;
+    const first = fetchGithubMonth(MONTH, true);
+    while (requests.commits === 0) await settle(2);
+    const presses = Array.from({ length: 8 }, () => fetchGithubMonth(MONTH, true));
+    const results = await Promise.all(presses);
+    expect(new Set(results).size).toBe(1);
+    expect(results[0]).not.toBe(await first);
+    expect(requests.user).toBe(2);
+    expect(peakOpen).toBeLessThanOrEqual(6);
+  });
+});
+
+describe("a server that stops answering", () => {
+  it.each<[Kind, Fault]>([
+    ["user", "hang"],
+    ["user", "stall"],
+    ["list", "hang"],
+    ["list", "stall"],
+    ["commits", "hang"],
+    ["commits", "stall"],
+  ])("reports %s %s as a timeout", async (kind, mode) => {
+    fault = (requested) => (requested === kind ? mode : null);
+    await expect(fetchGithubMonth(MONTH)).rejects.toThrow("GitHub did not answer within 10 seconds");
+    await vi.waitFor(() => expect(open).toBe(0));
+  });
+
+  it("gives up after one round of repository timeouts", async () => {
+    repoCount = 500;
+    fault = (kind) => (kind === "commits" ? "hang" : null);
+    await expect(fetchGithubMonth(MONTH)).rejects.toThrow("did not answer");
+    expect(requests.commits).toBe(6);
+    expect(requests.prs).toBe(0);
+  });
+
+  it("bounds timeouts even when other repositories answer", async () => {
+    repoCount = 200;
+    fault = (kind, index) => (kind === "commits" && index % 3 !== 0 ? "hang" : null);
+    const snapshot = await fetchGithubMonth(MONTH);
+    expect(requests.commits).toBeLessThan(60);
+    expect(snapshot.totals.commits).toBeGreaterThan(0);
+    expect(snapshot.detail).toMatch(/repositories could not be read/);
+  });
+
+  it("keeps the commits when only pull requests hang", async () => {
+    fault = (kind) => (kind === "prs" ? "hang" : null);
+    const snapshot = await fetchGithubMonth(MONTH);
+    expect(snapshot.totals.commits).toBe(3);
+    expect(snapshot.detail).toBe("Pull requests could not be read.");
+  });
+});
+
+describe("failed fetches", () => {
+  it.each<[Fault, string]>([
+    ["reset", "GitHub could not be reached"],
+    ["midreset", "GitHub could not be reached"],
+    ["limited", "rate limit reached"],
+    [429, "rate limit reached"],
+    [401, "rejected the stored credentials"],
+    [502, "HTTP 502"],
+  ])("stops early when every repository read fails with %s", async (mode, message) => {
+    repoCount = 200;
+    fault = (kind) => (kind === "commits" ? mode : null);
+    await expect(fetchGithubMonth(MONTH)).rejects.toThrow(message);
+    expect(requests.commits).toBeLessThanOrEqual(12);
+  });
+
+  it.each<Kind>(["user", "list"])("waits a minute before retrying a failed %s request, except on refresh", async (kind) => {
+    fault = (requested) => (requested === kind ? 502 : null);
+    await expect(fetchGithubMonth(MONTH)).rejects.toThrow("HTTP 502");
+    const afterFirst = total();
+    for (let scan = 0; scan < 10; scan += 1) await expect(fetchGithubMonth(MONTH)).rejects.toThrow("HTTP 502");
+    expect(total()).toBe(afterFirst);
+
+    await expect(fetchGithubMonth(MONTH, true)).rejects.toThrow("HTTP 502");
+    expect(total()).toBe(2 * afterFirst);
+
+    fault = () => null;
+    clock += 60_000;
+    expect((await fetchGithubMonth(MONTH)).totals.commits).toBe(3);
+  });
+
+  it("recovers at once on refresh when the network returns", async () => {
+    fault = () => "reset";
+    await expect(fetchGithubMonth(MONTH)).rejects.toThrow("could not be reached");
+    fault = () => null;
+    expect((await fetchGithubMonth(MONTH, true)).totals.commits).toBe(3);
+    expect((await fetchGithubMonth(MONTH)).totals.commits).toBe(3);
+  });
+
+  it("keeps a good cached month when a refresh fails", async () => {
+    const good = await fetchGithubMonth(MONTH);
+    fault = () => 502;
+    await expect(fetchGithubMonth(MONTH, true)).rejects.toThrow("HTTP 502");
+    expect(await fetchGithubMonth(MONTH)).toBe(good);
+  });
+});
+
+describe("incomplete months", () => {
+  it("are read again after a minute, then less often while they stay incomplete", async () => {
+    fault = (kind, _index, path) => (kind === "commits" && path.includes("repo-1/") ? 502 : null);
+    const snapshot = await fetchGithubMonth(MONTH);
+    expect(snapshot.totals.commits).toBe(2);
+    expect(snapshot.detail).toBe("1 repository could not be read.");
+
+    for (const minutes of [1, 2, 4, 8, 10, 10]) {
+      const runs = requests.user;
+      clock += minutes * 60_000 - 1;
+      await fetchGithubMonth(MONTH);
+      expect(requests.user).toBe(runs);
+      clock += 1;
+      await fetchGithubMonth(MONTH);
+      expect(requests.user).toBe(runs + 1);
+    }
+
+    fault = () => null;
+    clock += 10 * 60_000;
+    expect((await fetchGithubMonth(MONTH)).detail).toBe("");
+  });
+
+  it.each([403, 404, 409])("keep the normal lifetime when a repository refuses with HTTP %s", async (status) => {
+    // More refusals in a row than would end the fetch if they counted as failures.
+    repoCount = 20;
+    fault = (kind, index) => (kind === "commits" && index < 15 ? status : null);
+    const snapshot = await fetchGithubMonth(MONTH);
+    expect(snapshot.totals.commits).toBe(5);
+    expect(snapshot.detail).toBe("15 repositories could not be read.");
+    const settled = total();
+    clock += 9 * 60_000;
+    await fetchGithubMonth(MONTH);
+    expect(total()).toBe(settled);
+  });
+});
