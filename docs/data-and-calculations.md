@@ -78,9 +78,9 @@ The implementation in [`github.ts`](../src/main/github.ts) reads the authenticat
 - Month/day grouping uses local time. Repository totals include PR-only activity too.
 - Failed repository reads or PR reads produce a partial result with a warning. If every repository read fails and the cause is temporary, such as a dropped connection, the month reports an error instead. Pagination caps do not currently produce a truncation warning.
 
-These rules can differ from GitHub's profile graph, include incomplete results for very large accounts, and depend on the credential's access. Month results are cached in memory for ten minutes, or for less when a temporary failure left gaps; Refresh bypasses that cache. The cache is keyed by month, so refresh or restart after changing accounts.
+These rules can differ from GitHub's profile graph, include incomplete results for very large accounts, and depend on the credential's access. Month results are cached in memory for ten minutes, or for less when a temporary failure left gaps; Refresh bypasses that cache. Signing in, signing out, or switching accounts with `gh` empties it at the next scan.
 
-Commits are also [stored on disk](privacy.md#stored-github-commits) and reused until the repository is pushed, its default branch changes, or seven days pass. If you link another email address to your GitHub account, press Refresh on each month you want corrected at once; otherwise older commits from that address can take up to seven days to appear.
+Commits are also [stored on disk](privacy.md#stored-github-commits) and reused until the repository is pushed, its default branch changes, or 24 hours pass. If you link another email address to your GitHub account, press Refresh on each month you want corrected at once; otherwise older commits from that address can take up to a day to appear.
 
 ### Contributions insights
 

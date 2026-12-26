@@ -1,124 +1,115 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { FetchedCommit } from "./github";
 
 /** Raise it whenever the fields change or a stored answer would mean something else. */
 const VERSION = 1;
-/** Thousands of commits in each of many months. Past this, the months unused for longest go. */
+/** Tens of thousands of commits. Past this, the months unused for longest go. */
 const MAX_BYTES = 8 * 1024 * 1024;
 /**
- * A push is not the only thing that changes an answer: linking an email address
- * to the account later adds commits to every month alike, so open and closed
- * months share one limit. Refresh fixes that at once; this bounds it for anyone
- * who does not press it. Much less than a week would expire between two launches
- * of someone who opens the app every day or two, and save them nothing.
+ * A push is not the only thing that changes an answer: an email address linked
+ * to the account later adds commits, and a token can lose access to a repository
+ * it still lists. This bounds how long either goes unnoticed without a refresh,
+ * at the cost of one full read a day.
  */
-export const MAX_AGE = 7 * 24 * 60 * 60_000;
+export const MAX_AGE = 24 * 60 * 60_000;
 
-/** One repository's commits in one month, and what the listing said when they were read. */
-export interface StoredRepo {
-  readonly id: number;
-  readonly name: string;
-  readonly pushedAt: string;
-  readonly defaultBranch: string;
-  /** By GitHub's clock, like every time compared with it. */
-  readonly readAt: number;
-  readonly commits: readonly Omit<FetchedCommit, "repo">[];
+/** Only what the listing cannot supply: it names the repository, and that makes the link. */
+export interface StoredCommit {
+  readonly sha: string;
+  readonly message: string;
+  readonly at: number;
 }
 
-interface StoredMonth {
-  readonly start: number;
-  readonly end: number;
-  readonly repos: ReadonlyMap<string, StoredRepo>;
+/** One repository's commits in one month. */
+export interface StoredRead {
+  /** By GitHub's clock, like every time compared with it. */
+  readonly readAt: number;
+  readonly commits: readonly StoredCommit[];
+}
+
+type StoredMonth = Map<string, StoredRead>;
+
+/** Lets the file recognize an account or a repository's state without naming it. */
+export function digest(...parts: unknown[]): string {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
-
 function isCommit(value: unknown): boolean {
   return (
     isRecord(value) &&
-    isText(value.sha) &&
+    typeof value.sha === "string" &&
+    // It becomes part of a link, so an edited file must not choose where that leads.
+    /^[0-9a-f]{40,64}$/.test(value.sha) &&
     typeof value.message === "string" &&
-    Number.isFinite(value.at) &&
-    // The dashboard opens these, so an edited file must not choose where they lead.
-    typeof value.url === "string" &&
-    value.url.startsWith("https://github.com/")
+    Number.isFinite(value.at)
   );
 }
 
 /** Also asked before storing, so one odd answer cannot make the whole file invalid. */
-export function isStoredRepo(value: unknown): value is StoredRepo {
-  return (
-    isRecord(value) &&
-    Number.isSafeInteger(value.id) &&
-    isText(value.name) &&
-    isText(value.pushedAt) &&
-    isText(value.defaultBranch) &&
-    Number.isFinite(value.readAt) &&
-    Array.isArray(value.commits) &&
-    value.commits.every(isCommit)
+export function isStoredRead(value: unknown): value is StoredRead {
+  return isRecord(value) && Number.isFinite(value.readAt) && Array.isArray(value.commits) && value.commits.every(isCommit);
+}
+
+/** Restores a Map saved as its entries. Throws on anything else. */
+function parseMap<T>(value: unknown, parse: (item: unknown) => T): Map<string, T> {
+  return new Map(
+    (value as unknown[]).map((entry) => {
+      const [key, item] = entry as unknown[];
+      if (typeof key !== "string") throw new Error("Invalid key.");
+      return [key, parse(item)];
+    }),
   );
 }
 
-function parseMonth(value: unknown): StoredMonth | null {
-  if (!isRecord(value) || !Number.isFinite(value.start) || !Number.isFinite(value.end)) return null;
-  if (!Array.isArray(value.repos) || !value.repos.every(isStoredRepo)) return null;
-  return {
-    start: value.start as number,
-    end: value.end as number,
-    repos: new Map(value.repos.map((repo) => [repo.name, repo])),
-  };
+function parseRead(value: unknown): StoredRead {
+  if (!isStoredRead(value)) throw new Error("Invalid commits.");
+  return value;
 }
 
-const monthKey = (start: number, end: number) => `${start}-${end}`;
-
 /**
- * Remembers commits between launches, for one account at a time: another login
- * starts empty and replaces the file. Months are keyed by their exact bounds,
- * which move with the time zone, and are kept in order of last use.
+ * Remembers commits between launches, for one account at a time: asking for
+ * another deletes the file. Months are kept in order of last use.
  *
  * Saving is best-effort. Without a usable file every repository is read again.
  */
 export class GithubStore {
-  private login: string | null = null;
+  private account: string | null = null;
   private months = new Map<string, StoredMonth>();
   private loaded = false;
 
   constructor(private readonly path: string) {}
 
-  month(login: string, start: number, end: number): ReadonlyMap<string, StoredRepo> {
+  month(account: string, month: string): ReadonlyMap<string, StoredRead> {
     this.load();
-    return (this.login === login ? this.months.get(monthKey(start, end))?.repos : undefined) ?? new Map();
+    if (this.account !== account) {
+      if (this.account !== null) this.clear();
+      this.account = account;
+    }
+    return this.months.get(month) ?? new Map();
   }
 
-  /** Replaces the month, so repositories that were deleted, renamed, or closed to this account go too. */
-  replace(login: string, start: number, end: number, repos: ReadonlyMap<string, StoredRepo>, now: number): void {
-    const before = this.month(login, start, end);
-    let changed = before.size !== repos.size || [...repos].some(([name, repo]) => before.get(name) !== repo);
-    if (this.login !== login) {
-      this.login = login;
-      this.months.clear();
-      changed = true;
-    }
-    this.months.delete(monthKey(start, end));
-    this.months.set(monthKey(start, end), { start, end, repos });
-    for (const [key, month] of this.months) {
-      const kept = new Map([...month.repos].filter(([, repo]) => now - repo.readAt < MAX_AGE));
-      if (kept.size === month.repos.size && kept.size > 0) continue;
-      changed ||= kept.size !== month.repos.size;
-      if (kept.size > 0) this.months.set(key, { ...month, repos: kept });
-      else this.months.delete(key);
+  /** Replaces the whole month, so repositories no longer listed for this account go too. */
+  replace(account: string, month: string, reads: StoredMonth, now: number): void {
+    const before = this.month(account, month);
+    let changed = before.size !== reads.size || [...reads].some(([key, read]) => before.get(key) !== read);
+    this.months.delete(month);
+    this.months.set(month, reads);
+    for (const stored of this.months.values()) {
+      for (const [key, read] of stored) {
+        if (now - read.readAt >= MAX_AGE) changed = stored.delete(key);
+      }
     }
     if (changed) this.save();
   }
 
   clear(): void {
     this.loaded = true;
-    this.login = null;
+    this.account = null;
     this.months.clear();
     this.remove();
   }
@@ -134,24 +125,18 @@ export class GithubStore {
     }
     try {
       if (statSync(this.path).size > MAX_BYTES) return;
-      const raw: unknown = JSON.parse(readFileSync(this.path, "utf8"));
-      if (!isRecord(raw) || raw.version !== VERSION || !isText(raw.login) || !Array.isArray(raw.months)) return;
-      const months = new Map<string, StoredMonth>();
-      for (const value of raw.months) {
-        const month = parseMonth(value);
-        if (month === null) return;
-        months.set(monthKey(month.start, month.end), month);
-      }
-      this.login = raw.login;
-      this.months = months;
+      const raw = JSON.parse(readFileSync(this.path, "utf8"));
+      if (raw.version !== VERSION || typeof raw.account !== "string") return;
+      this.months = parseMap(raw.months, (month) => parseMap(month, parseRead));
+      this.account = raw.account;
     } catch {
       // Missing, unreadable, or corrupt: start empty.
     }
   }
 
   private serialize(): string {
-    const months = [...this.months.values()].map((month) => ({ ...month, repos: [...month.repos.values()] }));
-    return JSON.stringify({ version: VERSION, login: this.login, months });
+    const months = [...this.months].map(([month, reads]) => [month, [...reads]]);
+    return JSON.stringify({ version: VERSION, account: this.account, months });
   }
 
   private save(): void {
@@ -182,7 +167,7 @@ export class GithubStore {
       try {
         rmSync(path, { force: true });
       } catch {
-        // A read-only directory keeps the file. It is still only used for its own login.
+        // A read-only directory keeps the file. It is still only used for its own account.
       }
     }
   }

@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { GitHubCommitEntry, GitHubDay, GitHubMonthSnapshot, GitHubRepoMonthActivity } from "../shared/types";
-import { GithubStore, isStoredRepo, MAX_AGE, type StoredRepo } from "./githubStore";
+import { digest, GithubStore, isStoredRead, MAX_AGE, type StoredRead } from "./githubStore";
 
 const execFileAsync = promisify(execFile);
 
@@ -34,6 +35,13 @@ const MAX_PAGES = 10;
  * ten minutes apart, so waiting five minutes costs one more request per push.
  */
 const PUSH_SETTLE_TIME = 5 * 60_000;
+/**
+ * While the app runs, each read also asks again about the few stored answers
+ * that are oldest, from this age. They then rarely reach MAX_AGE together, which
+ * would make one read slow.
+ */
+const RECHECK_AGE = 60 * 60_000;
+const MERGE_SUBJECT = /^Merge (pull request|branch|remote-tracking branch|tag)/i;
 
 export interface FetchedCommit {
   readonly repo: string;
@@ -132,7 +140,7 @@ export function buildMonthSnapshot(
     return bucket;
   };
   for (const commit of commits) {
-    if (!/^Merge (pull request|branch|remote-tracking branch|tag)/i.test(commit.message)) {
+    if (!MERGE_SUBJECT.test(commit.message)) {
       bucketFor(commit.at)?.commits.push(commit);
     }
   }
@@ -325,6 +333,9 @@ async function request<T>(path: string, session: Session): Promise<T> {
     }
     if (response.ok) return JSON.parse(body) as T;
     if (response.status === 401) {
+      // GitHub's own refusal, unlike a timeout or an outage. A read that still
+      // uses an earlier token says nothing about the present sign-in.
+      if (session.token === currentToken) forgetSignIn();
       throw new GithubError("GitHub rejected the stored credentials. Run `gh auth login` to refresh them.", true);
     }
     if (isRateLimited(response, body)) {
@@ -412,19 +423,6 @@ async function listCandidateRepos(session: Session, firstPage: RestRepo[], month
   });
 }
 
-/** Whether the listing shows nothing that could have changed the stored answer. */
-function isCurrent(entry: StoredRepo, repo: RestRepo, now: number): boolean {
-  const age = now - entry.readAt;
-  return (
-    entry.id === repo.id &&
-    entry.pushedAt === repo.pushed_at &&
-    // Commits are read from the default branch, and switching it is not a push.
-    entry.defaultBranch === repo.default_branch &&
-    age >= 0 &&
-    age < MAX_AGE
-  );
-}
-
 async function fetchPullRequests(session: Session, login: string, start: number, end: number): Promise<FetchedPullRequest[]> {
   const range = `${localDayKey(start)}..${localDayKey(end - 1)}`;
   const query = `type:pr author:${login} created:${range}`;
@@ -451,6 +449,8 @@ interface LoadedMonth {
   readonly snapshot: GitHubMonthSnapshot;
   /** Something is missing that a later read may well find. */
   readonly incomplete: boolean;
+  /** The token it was read with, or null when there was none. */
+  readonly token: string | null;
 }
 
 /**
@@ -462,6 +462,47 @@ let signedOut: { cliInstalled: boolean; at: number } | null = null;
 
 let store: GithubStore | null = null;
 
+/**
+ * The token the last check found, or null when there was none or GitHub refused
+ * it. What was read with any other token belongs to an earlier sign-in, so it is
+ * neither kept nor shown.
+ */
+let currentToken: string | null = null;
+
+function setToken(token: string | null): void {
+  if (token === currentToken) return;
+  currentToken = token;
+  cache.clear();
+  failures.clear();
+}
+
+/** Private commit subjects should not outlast the access they came from. */
+function forgetSignIn(): void {
+  setToken(null);
+  store?.clear();
+}
+
+/** Changes when `gh` signs in, signs out, or switches accounts. Costs one stat, where asking `gh` starts a process. */
+function ghSignInStamp(): number {
+  const config = process.env.GH_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "gh");
+  try {
+    return statSync(join(config, "hosts.yml")).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+let signInStamp = ghSignInStamp();
+
+/** Makes the next read ask `gh` again, instead of showing the earlier account until the cache expires. */
+function noticeSignInChange(): void {
+  const stamp = ghSignInStamp();
+  if (stamp === signInStamp) return;
+  signInStamp = stamp;
+  signedOut = null;
+  setToken(null);
+}
+
 /** Keeps commits in this file between launches. Until it is called, nothing is stored. */
 export function setGithubStorePath(path: string): void {
   store = new GithubStore(path);
@@ -470,34 +511,47 @@ export function setGithubStorePath(path: string): void {
 async function loadMonth(month: string, flight: Flight): Promise<LoadedMonth> {
   const { abort, manual } = flight;
   if (!manual && signedOut && Date.now() - signedOut.at < RETRY_TTL) {
-    return { snapshot: setupSnapshot(month, signedOut.cliInstalled), incomplete: false };
+    return { snapshot: setupSnapshot(month, signedOut.cliInstalled), incomplete: false, token: null };
   }
   const credentials = await resolveCredentials();
   signedOut = credentials.token ? null : { cliInstalled: credentials.cliInstalled, at: Date.now() };
   if (!credentials.token) {
-    // Signing out should not leave private repository names behind. If `gh` only
-    // failed to answer, the cost is one full read.
-    store?.clear();
-    return { snapshot: setupSnapshot(month, credentials.cliInstalled), incomplete: false };
+    // If `gh` only failed to answer, the cost is one full read.
+    forgetSignIn();
+    return { snapshot: setupSnapshot(month, credentials.cliInstalled), incomplete: false, token: null };
   }
+  setToken(credentials.token);
   const session: Session = { token: credentials.token, abort, failuresInARow: 0, timeouts: 0 };
 
   const { start, end } = monthBounds(month);
-  const [user, firstPage] = await Promise.all([ghApi<{ login: string }>("/user", session), listRepoPage(session, 1)]);
+  const [user, firstPage] = await Promise.all([ghApi<{ id: number; login: string }>("/user", session), listRepoPage(session, 1)]);
   const pullRequestRead = fetchPullRequests(session, user.login, start, end).then(
     (items) => ({ items, error: null }),
     (error: unknown) => ({ items: [], error }),
   );
   const repos = await listCandidateRepos(session, firstPage, start);
   const now = session.serverTime ?? Number.NaN;
-  // A refresh reads everything again: some changes, such as an email address
-  // linked to the account later, do not show in the listing.
-  const stored = manual ? undefined : store?.month(user.login, start, end);
-  const known = new Map<string, StoredRepo>();
-  for (const repo of repos) {
-    const entry = stored?.get(repo.full_name);
-    if (entry && isCurrent(entry, repo, now)) known.set(repo.full_name, entry);
+  const account = digest(user.id, user.login);
+  // The exact bounds, because they move with the time zone.
+  const storedMonth = `${start}-${end}`;
+  const stored = session.token === currentToken ? store?.month(account, storedMonth) : undefined;
+  // Whatever the listing can show about a change is in the key: a stored answer
+  // is found only if none of it did. Commits are read from the default branch,
+  // and switching that is not a push.
+  const keyOf = (repo: RestRepo) => digest(repo.id, repo.full_name, repo.pushed_at, repo.default_branch);
+  const known = new Map<string, StoredRead>();
+  // A refresh reads everything again, because some changes do not show in the listing.
+  for (const repo of manual ? [] : repos) {
+    const read = stored?.get(keyOf(repo));
+    if (read && now >= read.readAt && now - read.readAt < MAX_AGE) known.set(keyOf(repo), read);
   }
+  // Not on the first read after launch, which somebody is waiting for.
+  const rechecks = new Map(
+    [...known]
+      .filter(([, read]) => cache.has(month) && now - read.readAt >= RECHECK_AGE)
+      .sort(([, a], [, b]) => a.readAt - b.readAt)
+      .slice(0, REPO_CONCURRENCY),
+  );
   let failedRepos = 0;
   let temporaryFailure: GithubError | null = null;
   const noteFailure = (error: unknown) => {
@@ -506,8 +560,11 @@ async function loadMonth(month: string, flight: Flight): Promise<LoadedMonth> {
   const commits = (
     await mapLimit(repos, REPO_CONCURRENCY, async (listed) => {
       const repo = listed.full_name;
-      const entry = known.get(repo);
-      if (entry) return entry.commits.map((commit) => ({ ...commit, repo }));
+      const key = keyOf(listed);
+      const urlOf = (sha: string) => `https://github.com/${repo}/commit/${sha}`;
+      const toCommits = (read: StoredRead) => read.commits.map((commit) => ({ ...commit, repo, url: urlOf(commit.sha) }));
+      const entry = known.get(key);
+      if (entry && !rechecks.has(key)) return toCommits(entry);
       try {
         const items = await ghApiPages<RestCommit>(
           `/repos/${repo}/commits?author=${encodeURIComponent(user.login)}` +
@@ -515,25 +572,27 @@ async function loadMonth(month: string, flight: Flight): Promise<LoadedMonth> {
             `&until=${encodeURIComponent(isoWithLocalOffset(end))}`,
           session,
         );
-        const commits = items.map((item) => ({
-          sha: item.sha,
-          message: (item.commit.message.split("\n")[0] ?? "").trim(),
-          at: new Date(item.commit.author?.date ?? item.commit.committer?.date ?? 0).getTime(),
-          url: item.html_url,
-        }));
-        const read = {
-          id: listed.id,
-          name: repo,
-          pushedAt: listed.pushed_at,
-          defaultBranch: listed.default_branch,
-          readAt: now,
-          commits,
-        };
+        const commits = items
+          .map((item) => ({
+            repo,
+            sha: item.sha,
+            message: (item.commit.message.split("\n")[0] ?? "").trim(),
+            at: new Date(item.commit.author?.date ?? item.commit.committer?.date ?? 0).getTime(),
+            url: item.html_url,
+          }))
+          // The snapshot leaves these out too; dropping them here keeps them off the disk.
+          .filter((commit) => !MERGE_SUBJECT.test(commit.message) && commit.at >= start && commit.at < end);
+        const read = { readAt: now, commits: commits.map(({ sha, message, at }) => ({ sha, message, at })) };
         const capped = items.length >= MAX_PAGES * PAGE_SIZE;
         const settled = now - Date.parse(listed.pushed_at) >= PUSH_SETTLE_TIME;
-        if (!capped && settled && isStoredRepo(read)) known.set(repo, read);
-        return commits.map((commit) => ({ ...commit, repo }));
+        const linked = commits.every((commit) => commit.url === urlOf(commit.sha));
+        known.delete(key);
+        if (!capped && settled && linked && isStoredRead(read)) known.set(key, read);
+        return commits;
       } catch (error) {
+        // A stored answer that could not be checked is still within its age.
+        if (entry && error instanceof GithubError && error.temporary) return toCommits(entry);
+        known.delete(key);
         failedRepos += 1;
         noteFailure(error);
         return [];
@@ -542,9 +601,8 @@ async function loadMonth(month: string, flight: Flight): Promise<LoadedMonth> {
   ).flat();
   // Nothing was read and the cause is passing: "0 commits" would be a guess.
   if (temporaryFailure && failedRepos === repos.length) throw temporaryFailure;
-  // Kept even when incomplete, so the next read only asks for the rest. Another
-  // month's read may have found the account signed out in the meantime.
-  if (!flight.replacedBy && !signedOut && !Number.isNaN(now)) store?.replace(user.login, start, end, known, now);
+  // Kept even when incomplete, so the next read only asks for the rest.
+  if (!flight.replacedBy && session.token === currentToken) store?.replace(account, storedMonth, known, now);
 
   const { items: pullRequests, error: pullRequestError } = await pullRequestRead;
   if (pullRequestError) noteFailure(pullRequestError);
@@ -555,6 +613,7 @@ async function loadMonth(month: string, flight: Flight): Promise<LoadedMonth> {
   return {
     snapshot: buildMonthSnapshot(month, user.login, commits, pullRequests, Date.now(), warnings.join(" ")),
     incomplete: temporaryFailure !== null,
+    token: session.token,
   };
 }
 
@@ -587,9 +646,11 @@ function remember(month: string, { snapshot, incomplete }: LoadedMonth, manual: 
 
 async function runFlight(month: string, flight: Flight): Promise<GitHubMonthSnapshot> {
   try {
-    const loaded = await loadMonth(month, flight);
+    let loaded = await loadMonth(month, flight);
+    // The sign-in changed during the read: read again as whoever is signed in now.
+    if (loaded.token !== currentToken) loaded = await loadMonth(month, flight);
     if (!flight.replacedBy) {
-      remember(month, loaded, flight.manual);
+      if (loaded.token === currentToken) remember(month, loaded, flight.manual);
       return loaded.snapshot;
     }
   } catch (error) {
@@ -626,6 +687,7 @@ function startFlight(month: string, manual: boolean): Flight {
  */
 export async function fetchGithubMonth(month: string, refresh = false): Promise<GitHubMonthSnapshot> {
   monthBounds(month);
+  noticeSignInChange();
   const running = inFlight.get(month);
   if (!refresh) {
     const cached = cache.get(month);

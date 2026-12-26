@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,19 +51,21 @@ function push(target: Repo, subjects: string[], at = "2026-09-24T09:00:00Z"): vo
   target.pushed_at = at;
 }
 
+const shaOf = (subject: string, index: number) => createHash("sha1").update(`${subject} ${index}`).digest("hex");
+
 function answer(url: URL): unknown {
   const page = Number(url.searchParams.get("page"));
   const slice = <T>(items: T[]) => items.slice((page - 1) * 100, page * 100);
-  if (url.pathname === "/user") return { login };
+  if (url.pathname === "/user") return { id: login.length, login };
   if (url.pathname === "/user/repos") {
     return slice([...repos].sort((a, b) => b.pushed_at.localeCompare(a.pushed_at))).map(({ branches: _, ...listed }) => listed);
   }
   if (url.pathname === "/search/issues") return { items: [] };
   const found = repos.find((item) => url.pathname === `/repos/${item.full_name}/commits`);
   const since = Date.parse(url.searchParams.get("since") ?? "");
-  return slice(found?.branches[found.default_branch] ?? []).map((subject, index) => ({
-    sha: `${subject}-${index}`,
-    html_url: `https://github.com/${found?.full_name}/commit/${index}`,
+  return slice((found?.branches[found.default_branch] ?? []).map((subject, index) => ({ subject, sha: shaOf(subject, index) }))).map(({ subject, sha }) => ({
+    sha,
+    html_url: `https://github.com/${found?.full_name}/commit/${sha}`,
     commit: { message: `${subject}\n\nBody`, author: { name: login, date: new Date(since + 36 * HOUR).toISOString() }, committer: null },
   }));
 }
@@ -87,12 +90,27 @@ async function relaunch(month = MONTH): Promise<string[]> {
   return read;
 }
 
-const storedFile = () => JSON.parse(readFileSync(path, "utf8")) as { login: string; months: { repos: { name: string }[] }[] };
-const storedNames = () => storedFile().months.flatMap((month) => month.repos.map((item) => item.name)).sort();
+type Read = { readAt: number; commits: { sha: string; message: string; at: number }[] };
+type StoreFile = { version: number; account: string; months: [string, [string, Read][]][] };
+const storedText = () => readFileSync(path, "utf8");
+const storedReads = () => (JSON.parse(storedText()) as StoreFile).months.flatMap(([, reads]) => reads.map(([, read]) => read));
+const storedSubjects = () => storedReads().flatMap((read) => read.commits.map((commit) => commit.message)).sort();
+
+/** What `gh` does to its own file when it signs in, signs out, or switches accounts. */
+let hostsTime = 1_000;
+function touchHosts(): void {
+  const hosts = join(directory, "gh", "hosts.yml");
+  mkdirSync(join(directory, "gh"), { recursive: true });
+  writeFileSync(hosts, "");
+  utimesSync(hosts, (hostsTime += 10), hostsTime);
+}
 
 beforeEach(async () => {
   directory = mkdtempSync(join(tmpdir(), "azul-github-store-"));
-  path = join(directory, "github-commits.json");
+  mkdirSync(join(directory, "app"));
+  path = join(directory, "app", "github-commits.json");
+  // Never the real one: these tests must not depend on this machine's sign-in.
+  vi.stubEnv("GH_CONFIG_DIR", join(directory, "gh"));
   repos = [repo(0), repo(1), repo(2)];
   login = "octo";
   serverTime = Date.UTC(2026, 8, 25, 12);
@@ -111,7 +129,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-  chmodSync(directory, 0o700);
+  chmodSync(join(directory, "app"), 0o700);
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -144,17 +162,17 @@ describe("a later launch", () => {
     repos[0].full_name = "acme/renamed";
     repos[1] = { ...repos[1], id: 5000, branches: { main: ["Different repository"] } };
     expect((await relaunch()).sort()).toEqual(["renamed", "repo-1"]);
-    expect(storedNames()).toEqual(["acme/renamed", "acme/repo-1", "acme/repo-2"]);
+    expect(storedSubjects()).toEqual(["Change 0", "Change 2", "Different repository"]);
   });
 
   it("forgets a repository that was deleted or closed to this account", async () => {
     repos.splice(0, 1);
     expect(await relaunch()).toEqual([]);
-    expect(storedNames()).toEqual(["acme/repo-1", "acme/repo-2"]);
+    expect(storedSubjects()).toEqual(["Change 1", "Change 2"]);
   });
 
-  it("reads everything again after a week", async () => {
-    serverTime! += 7 * DAY - 1000;
+  it("reads everything again after a day", async () => {
+    serverTime! += DAY - 1000;
     expect(await relaunch()).toEqual([]);
     serverTime! += 1000;
     expect(await relaunch()).toHaveLength(3);
@@ -166,8 +184,9 @@ describe("a later launch", () => {
   });
 
   it("keeps months apart, including the same month in another time zone", async () => {
+    serverTime = Date.UTC(2026, 9, 2, 0);
+    await relaunch();
     push(repos[0], ["October"], "2026-10-01T18:00:00Z");
-    serverTime = Date.UTC(2026, 9, 2);
     expect(await relaunch("2026-10")).toEqual(["repo-0"]);
     expect(await relaunch()).toEqual(["repo-0"]);
     vi.stubEnv("TZ", new Date(2026, 8, 1).getTimezoneOffset() === -840 ? "Pacific/Niue" : "Pacific/Kiritimati");
@@ -179,7 +198,7 @@ describe("a later launch", () => {
     login = "hubot";
     for (const item of repos) item.branches.main = ["By hubot"];
     expect(await relaunch()).toHaveLength(3);
-    expect(readFileSync(path, "utf8")).not.toMatch(/octo|Change/);
+    expect(storedText()).not.toContain("Change");
     login = "octo";
     expect(await relaunch()).toHaveLength(3);
   });
@@ -236,7 +255,7 @@ describe("what is not stored", () => {
     repos[1].branches.main = Array.from({ length: 1000 }, (_, index) => `Capped ${index}`);
     intercept = (request) => (/repo-0\/.*&page=2$/.test(request) ? 502 : undefined);
     await github.fetchGithubMonth(MONTH);
-    expect(storedNames()).toEqual(["acme/repo-2"]);
+    expect(storedSubjects()).toEqual(["Change 2"]);
     intercept = () => undefined;
     expect(new Set(await relaunch())).toEqual(new Set(["repo-0", "repo-1"]));
   });
@@ -264,12 +283,18 @@ describe("refresh", () => {
 });
 
 describe("the file", () => {
-  it("is private, has no token, and leaves no temporary file", async () => {
+  it("holds only what the listing cannot supply", async () => {
+    repos[0].branches.main = ["Kept", "Merge pull request #1 from acme/secret"];
+    await github.fetchGithubMonth(MONTH);
+    expect(storedText()).not.toMatch(new RegExp(`acme|repo-|main|github|${login}|Merge|Body|${TOKEN}`));
+    expect(new Set(storedReads().flatMap((read) => read.commits.flatMap(Object.keys)))).toEqual(new Set(["sha", "message", "at"]));
+  });
+
+  it("is private and leaves no temporary file", async () => {
     writeFileSync(`${path}.tmp`, "left by a killed launch", { mode: 0o644 });
     await github.fetchGithubMonth(MONTH);
-    expect(readdirSync(directory)).toEqual(["github-commits.json"]);
+    expect(readdirSync(join(directory, "app"))).toEqual(["github-commits.json"]);
     expect(statSync(path).mode & 0o777).toBe(0o600);
-    expect(readFileSync(path, "utf8")).not.toContain(TOKEN);
   });
 
   it("is not written when nothing changed", async () => {
@@ -286,30 +311,31 @@ describe("the file", () => {
     await launch(false);
     await github.fetchGithubMonth(MONTH);
     expect(commitReads()).toHaveLength(3);
-    expect(readdirSync(directory)).toEqual([]);
+    expect(readdirSync(join(directory, "app"))).toEqual([]);
   });
 
-  type Json = Record<string, any>;
-  const firstRepo = (file: Json) => file.months[0].repos[0] as Json;
-  it.each<[string, (file: Json, text: string) => unknown]>([
+  const firstRead = (file: StoreFile) => file.months[0][1][0][1] as Record<string, any>;
+  it.each<[string, (file: any, text: string) => unknown]>([
     ["is empty", () => ""],
     ["is truncated", (_file, text) => text.slice(0, -20)],
+    ["holds null", () => "null"],
     ["is not an object", () => "[]"],
     ["has another version", (file) => ({ ...file, version: 0 })],
-    ["has no login", (file) => ({ ...file, login: 5 })],
-    ["has a bad month", (file) => { file.months[0].start = "2026"; }],
-    ["has a bad id", (file) => { firstRepo(file).id = "1000"; }],
-    ["has a bad push time", (file) => { firstRepo(file).pushedAt = null; }],
-    ["has a bad branch", (file) => { firstRepo(file).defaultBranch = 1; }],
-    ["has a bad read time", (file) => { firstRepo(file).readAt = null; }],
-    ["has a bad commit time", (file) => { firstRepo(file).commits[0].at = "now"; }],
-    ["has a bad subject", (file) => { firstRepo(file).commits[0].message = {}; }],
-    ["links somewhere else", (file) => { firstRepo(file).commits[0].url = "https://example.com/"; }],
+    ["has no account", (file) => ({ ...file, account: 5 })],
+    ["has no months", (file) => ({ ...file, months: {} })],
+    ["has a bad month", (file) => { file.months[0] = null; }],
+    ["has a bad month key", (file) => { file.months[0][0] = 5; }],
+    ["has a bad repository key", (file) => { file.months[0][1][0][0] = null; }],
+    ["has a bad read time", (file) => { firstRead(file).readAt = null; }],
+    ["has bad commits", (file) => { firstRead(file).commits = {}; }],
+    ["has a bad commit time", (file) => { firstRead(file).commits[0].at = "now"; }],
+    ["has a bad subject", (file) => { firstRead(file).commits[0].message = {}; }],
+    ["would change a link", (file) => { firstRead(file).commits[0].sha = "../../elsewhere"; }],
     ["is far too large", (_file, text) => text + " ".repeat(8 * 1024 * 1024)],
   ])("is ignored and replaced when it %s", async (_name, damage) => {
     await github.fetchGithubMonth(MONTH);
     const text = readFileSync(path, "utf8");
-    const file = JSON.parse(text) as Json;
+    const file = JSON.parse(text) as StoreFile;
     const damaged = damage(file, text) ?? file;
     writeFileSync(path, typeof damaged === "string" ? damaged : JSON.stringify(damaged));
     expect(await relaunch()).toHaveLength(3);
@@ -317,27 +343,141 @@ describe("the file", () => {
   });
 
   it("does not matter when the directory is read-only", async () => {
-    chmodSync(directory, 0o500);
+    chmodSync(join(directory, "app"), 0o500);
     expect(await relaunch()).toHaveLength(3);
-    expect(readdirSync(directory)).toEqual([]);
+    expect(readdirSync(join(directory, "app"))).toEqual([]);
   });
 
   it("drops the months unused for longest when it grows too large", async () => {
     const { GithubStore } = await import("./githubStore");
     const store = new GithubStore(path);
     const message = "x".repeat(3 * 1024 * 1024);
-    const month = (start: number) => new Map([["acme/x", {
-      id: 1, name: "acme/x", pushedAt: "2026-09-20T12:00:00Z", defaultBranch: "main", readAt: 0,
-      commits: [{ sha: "a", message, at: start, url: "https://github.com/acme/x" }],
-    }]]);
-    const [first, second] = [month(1), month(2)];
-    store.replace("octo", 1, 2, first, 0);
-    store.replace("octo", 2, 3, second, 0);
-    store.replace("octo", 1, 2, first, 0);
-    store.replace("octo", 3, 4, month(3), 0);
+    const month = () => new Map([["repository", { readAt: 0, commits: [{ sha: "a".repeat(40), message, at: 1 }] }]]);
+    const [first, second] = [month(), month()];
+    store.replace("account", "first", first, 0);
+    store.replace("account", "second", second, 0);
+    store.replace("account", "first", first, 0);
+    store.replace("account", "third", month(), 0);
     expect(statSync(path).size).toBeLessThan(8 * 1024 * 1024);
     const reopened = new GithubStore(path);
-    expect([1, 2, 3].map((start) => reopened.month("octo", start, start + 1).size)).toEqual([1, 0, 1]);
+    expect(["first", "second", "third"].map((name) => reopened.month("account", name).size)).toEqual([1, 0, 1]);
+  });
+});
+
+describe("a running app", () => {
+  let clock: number;
+
+  beforeEach(async () => {
+    repos = Array.from({ length: 10 }, (_, index) => repo(index));
+    clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    await github.fetchGithubMonth(MONTH);
+    requests = [];
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  const later = async (ms: number) => {
+    clock += ms;
+    serverTime! += ms;
+    requests = [];
+    const snapshot = await github.fetchGithubMonth(MONTH);
+    return { snapshot, read: commitReads().map((request) => request.split("/")[3]) };
+  };
+
+  it("asks again about the oldest answers a few at a time", async () => {
+    expect((await later(HOUR - 1000)).read).toHaveLength(0);
+    const first = (await later(HOUR)).read;
+    const second = (await later(10 * 60_000)).read;
+    expect([first.length, second.length]).toEqual([6, 4]);
+    expect(new Set([...first, ...second]).size).toBe(10);
+    expect((await later(10 * 60_000)).read).toHaveLength(0);
+  });
+
+  it("finds a change that the listing did not show", async () => {
+    for (const item of repos) item.branches.main.push("From another address");
+    await later(HOUR);
+    expect((await later(10 * 60_000)).snapshot.totals.commits).toBe(20);
+    expect(await relaunch()).toEqual([]);
+  });
+
+  it("keeps an answer it could not check, but not one GitHub now refuses", async () => {
+    intercept = (request) => (request.startsWith("/repos/") ? 502 : undefined);
+    const unchecked = (await later(HOUR)).snapshot;
+    expect([unchecked.totals.commits, unchecked.detail]).toEqual([10, ""]);
+    intercept = (request) => (request.startsWith("/repos/") ? 404 : undefined);
+    expect((await later(10 * 60_000)).snapshot.detail).toBe("6 repositories could not be read.");
+    expect(storedReads()).toHaveLength(4);
+  });
+
+  it("shows the new account at once after a switch, in every month", async () => {
+    await github.fetchGithubMonth("2026-08");
+    login = "hubot";
+    vi.stubEnv("GITHUB_TOKEN", "another-synthetic-token");
+    touchHosts();
+    expect((await github.fetchGithubMonth(MONTH)).login).toBe("hubot");
+    expect((await github.fetchGithubMonth("2026-08")).login).toBe("hubot");
+  });
+
+  it("forgets the other months when a new sign-in is found without that hint", async () => {
+    await github.fetchGithubMonth("2026-08");
+    login = "hubot";
+    vi.stubEnv("GITHUB_TOKEN", "another-synthetic-token");
+    await github.fetchGithubMonth(MONTH, true);
+    expect((await github.fetchGithubMonth("2026-08")).login).toBe("hubot");
+  });
+
+  it("does not show or keep the first account when it changes during a read", async () => {
+    push(repos[0], ["Newer"]);
+    let switched = false;
+    intercept = (request) => {
+      if (switched || !request.startsWith("/repos/")) return;
+      switched = true;
+      login = "hubot";
+      for (const item of repos) item.branches.main = ["By hubot"];
+      vi.stubEnv("GITHUB_TOKEN", "another-synthetic-token");
+      touchHosts();
+      void github.fetchGithubMonth("2026-08");
+    };
+    const { snapshot } = await later(HOUR);
+    expect([snapshot.login, snapshot.totals.commits]).toEqual(["hubot", 10]);
+    expect(new Set(storedSubjects())).toEqual(new Set(["By hubot"]));
+  });
+});
+
+describe("a refused sign-in", () => {
+  beforeEach(async () => {
+    await github.fetchGithubMonth(MONTH);
+    await launch();
+  });
+
+  it("deletes the file and shows nothing", async () => {
+    await github.fetchGithubMonth("2026-08");
+    intercept = () => 401;
+    await expect(github.fetchGithubMonth(MONTH)).rejects.toThrow("rejected the stored credentials");
+    await expect(github.fetchGithubMonth("2026-08")).rejects.toThrow("rejected the stored credentials");
+    expect(readdirSync(join(directory, "app"))).toEqual([]);
+  });
+
+  it("is not undone by the answers that came before it", async () => {
+    push(repos[0], ["Newer"]);
+    intercept = (request) => (request.startsWith("/search/") ? 401 : undefined);
+    await github.fetchGithubMonth(MONTH).catch(() => undefined);
+    expect(readdirSync(join(directory, "app"))).toEqual([]);
+  });
+
+  it.each<[string, () => number]>([
+    ["HTTP 500", () => 500],
+    ["HTTP 503", () => 503],
+    ["HTTP 403", () => 403],
+    ["a rate limit", () => 429],
+    ["no connection", () => { throw new TypeError("fetch failed"); }],
+    ["a timeout", () => { throw new DOMException("No data received", "TimeoutError"); }],
+  ])("is not what %s means", async (_name, fail) => {
+    intercept = fail;
+    await expect(github.fetchGithubMonth(MONTH)).rejects.toThrow();
+    intercept = () => undefined;
+    expect(await relaunch()).toEqual([]);
   });
 });
 
@@ -353,13 +493,20 @@ describe("signing out", () => {
 
   afterEach(() => vi.doUnmock("node:child_process"));
 
-  const signOut = () => { vi.stubEnv("GITHUB_TOKEN", ""); vi.stubEnv("GH_TOKEN", ""); };
+  const signOut = () => { vi.stubEnv("GITHUB_TOKEN", ""); vi.stubEnv("GH_TOKEN", ""); touchHosts(); };
 
   it("shows nothing and deletes the file", async () => {
     signOut();
     const snapshot = await github.fetchGithubMonth(MONTH);
     expect([snapshot.state, snapshot.repos]).toEqual(["setup", []]);
-    expect(readdirSync(directory)).toEqual([]);
+    expect(readdirSync(join(directory, "app"))).toEqual([]);
+  });
+
+  it("is noticed at the next scan by an app that is already running", async () => {
+    await github.fetchGithubMonth(MONTH);
+    signOut();
+    expect((await github.fetchGithubMonth(MONTH)).state).toBe("setup");
+    expect(readdirSync(join(directory, "app"))).toEqual([]);
   });
 
   it("is not undone by a read that was still running", async () => {
@@ -377,9 +524,9 @@ describe("signing out", () => {
       await signedOutRead;
       return response;
     });
-    await github.fetchGithubMonth(MONTH);
+    expect((await github.fetchGithubMonth(MONTH)).state).toBe("setup");
     expect((await signedOutRead)?.state).toBe("setup");
-    expect(readdirSync(directory)).toEqual([]);
+    expect(readdirSync(join(directory, "app"))).toEqual([]);
   });
 });
 
