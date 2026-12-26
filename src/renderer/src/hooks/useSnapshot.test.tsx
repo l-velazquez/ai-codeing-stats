@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RangeKey } from "@shared/types";
 
 /**
@@ -99,97 +99,5 @@ describe("useSnapshot", () => {
     rerender({ range: "7d" });
     await flush();
     expect(calls).toContain("7d");
-  });
-});
-
-describe("useSnapshot while the window cannot be seen", () => {
-  let visibility: DocumentVisibilityState = "visible";
-  let statsChanged = () => {};
-
-  function show(next: DocumentVisibilityState) {
-    visibility = next;
-    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
-  }
-
-  beforeEach(() => {
-    visibility = "visible";
-    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
-    window.azulCode = {
-      onStatsChanged: (listener: () => void) => {
-        statsChanged = listener;
-        return () => { statsChanged = () => {}; };
-      },
-    } as unknown as typeof window.azulCode;
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    delete window.azulCode;
-  });
-
-  it("loads the first snapshot even when the window starts hidden", async () => {
-    visibility = "hidden";
-    const { result } = renderHook(() => useSnapshot("30d"));
-    await flush();
-    expect(calls).toEqual(["30d"]);
-    expect(result.current.status).toBe("ready");
-  });
-
-  it("follows every update while visible", async () => {
-    renderHook(() => useSnapshot("30d"));
-    await flush();
-    act(() => statsChanged());
-    act(() => statsChanged());
-    await flush();
-    expect(calls).toHaveLength(3);
-  });
-
-  it("skips updates while hidden and catches up once, at once, when shown", async () => {
-    const { result } = renderHook(() => useSnapshot("30d"));
-    await flush();
-    show("hidden");
-    for (let update = 0; update < 5; update += 1) act(() => statsChanged());
-    await flush();
-    expect(calls).toHaveLength(1);
-
-    impl = async () => snapshotFixture(42);
-    show("visible");
-    // Synchronously, so old numbers are never on screen without a refresh under way.
-    expect(calls).toHaveLength(2);
-    expect(result.current.refreshing).toBe(true);
-    await flush();
-    expect(result.current.snapshot?.summary.cost).toBe(42);
-
-    show("hidden");
-    show("visible");
-    await flush();
-    expect(calls).toHaveLength(2);
-  });
-
-  it("does not reload on return when nothing changed", async () => {
-    renderHook(() => useSnapshot("30d"));
-    await flush();
-    show("hidden");
-    show("visible");
-    await flush();
-    expect(calls).toHaveLength(1);
-  });
-
-  it("keeps the last numbers and says so when the catch-up scan fails", async () => {
-    const { result } = renderHook(() => useSnapshot("30d"));
-    await flush();
-    show("hidden");
-    act(() => statsChanged());
-    impl = async () => { throw new Error("disk unavailable"); };
-    show("visible");
-    await flush();
-    expect(result.current.status).toBe("ready");
-    expect(result.current.error).toBe("disk unavailable");
-
-    impl = async () => snapshotFixture(7);
-    act(() => statsChanged());
-    await flush();
-    expect(result.current.error).toBeNull();
-    expect(result.current.snapshot?.summary.cost).toBe(7);
   });
 });

@@ -4,6 +4,7 @@ import { appendFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { UsageRecord } from "../shared/types";
 
 const home = { path: "" };
 vi.mock("node:os", async (importOriginal) => {
@@ -24,7 +25,7 @@ vi.mock("../shared/pricing", async (importOriginal) => {
   };
 });
 
-const { cachedDailyCosts, cachedStats, markPricingChanged, refreshStats, resetStatsCache } = await import("./scanner");
+const { aggregate, cachedDailyCosts, cachedStats, dailyCosts, markPricingChanged, refreshStats, resetStatsCache } = await import("./scanner");
 const { setRemoteRates } = await import("../shared/pricing");
 
 const zone = process.env.TZ;
@@ -141,12 +142,13 @@ describe("reuse of closed days", () => {
     await pass();
   });
 
-  it("prices only today's records when today grows", async () => {
+  it("prices nothing before today when today grows", async () => {
     await appendFile(path(), claude("2026-06-15T17:00:00Z", 500));
     await refreshStats();
     priced.count = 0;
     const daily = cachedDailyCosts();
-    expect(priced.count).toBe(1);
+    // The one new record: once for its day, once for the monthly pace aggregate also works out.
+    expect(priced.count).toBe(2);
     expect(daily).toEqual(fromSnapshot());
     expect(daily.at(-1)).toMatchObject({ date: "2026-06-15", sessions: 1 });
   });
@@ -237,4 +239,90 @@ describe("reuse of closed days", () => {
     vi.setSystemTime(new Date("2026-06-15T20:00:00Z"));
     expect((await pass()).get("2026-06-15")).toMatchObject({ sessions: 1 });
   });
+});
+
+/**
+ * One history taken through a random series of the things that happen to it, with
+ * the kept days carried from step to step as they are in the app. The full
+ * calculation is the reference at every step.
+ */
+describe("random histories", () => {
+  const HOUR = 3_600_000;
+  const zones = ["America/New_York", "America/Havana", "America/Santiago", "Africa/Cairo", "Asia/Tokyo", "Asia/Kolkata", "Pacific/Apia", "Pacific/Chatham", "UTC"];
+  const models = ["claude-sonnet-5", "claude-opus-5", "gpt-5.5", "unpriced-model"];
+
+  function run(seed: number, steps: number): void {
+    let state = (seed * 2_654_435_761) >>> 0;
+    const random = () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+      mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+    };
+    const below = (count: number) => Math.floor(random() * count);
+    const pick = <T,>(list: readonly T[]) => list[below(list.length)];
+
+    // Any time of year, so clock changes fall inside, at the edge of, and outside the history.
+    let now = Date.UTC(2026, below(12), 1 + below(28), below(24), below(60));
+    const span = pick([2, 5, 40, 250]) * 24 * HOUR;
+    // Whole half hours, so records tie and land exactly on midnight.
+    const at = (from: number, length: number) => Math.floor((from + random() * length) / (HOUR / 2)) * (HOUR / 2);
+    const make = (timestamp: number, provider: UsageRecord["provider"] = pick(["claude", "codex", "opencode"])): UsageRecord => ({
+      provider, timestamp, model: pick(models), sessionId: random() < 0.1 ? "" : `session-${below(8)}`, workspace: "/tmp/project",
+      tokens: { uncachedInput: below(9_999), cachedInput: below(99_999), cacheWrite5m: below(999), cacheWrite1h: below(999), output: below(9_999), reasoning: 0 },
+      reportedCost: provider === "opencode" ? random() * 3 : null, dedupeKey: null,
+    });
+    let records = Array.from({ length: below(60) }, () => make(at(now - span, span + 24 * HOUR)));
+
+    const changes: Record<string, () => void> = {
+      "today grows": () => { records = [...records, make(now - below(HOUR))]; },
+      "late record": () => { records = [...records]; records.splice(below(records.length + 1), 0, make(at(now - span, span))); },
+      "record from the future": () => { records = [...records, make(now + 1 + below(30 * HOUR))]; },
+      "deleted": () => { records = records.filter((_, index) => index !== below(records.length)); },
+      "edited": () => { const target = below(records.length); records = records.map((record, index) => index === target ? make(record.timestamp, record.provider) : record); },
+      "costs swapped, count and total kept": () => {
+        const a = below(records.length); const b = below(records.length);
+        records = records.map((record, index) => index === a ? { ...record, tokens: records[b].tokens } : index === b ? { ...record, tokens: records[a].tokens } : record);
+      },
+      "files found in another order": () => { const cut = below(records.length); records = [...records.slice(cut), ...records.slice(0, cut)]; },
+      "rows read again": () => { records = records.map((record) => record.provider === "opencode" ? structuredClone(record) : record); },
+      "session moves to today": () => {
+        const target = records.findIndex((record) => record.provider === "opencode");
+        records = records.map((record, index) => index === target ? { ...record, timestamp: now - below(HOUR), reportedCost: random() * 3 } : record);
+      },
+      "prices change": () => {
+        const rate = () => ({ input: random() * 20, cached: random(), cacheWrite5m: random() * 9, cacheWrite1h: random() * 9, output: random() * 80 });
+        setRemoteRates(random() < 0.2 ? {} : { [pick(models)]: [{ since: null, rate: rate() }, { since: at(now - span, span), rate: rate() }] });
+      },
+      "time passes": () => { now += below(3 * HOUR); },
+      "next local midnight": () => { now = new Date(now).setHours(24, 0, 0, 0) - below(2); },
+      "days pass": () => { now += below(4 * 24 * HOUR); },
+      "clock set back": () => { now -= below(30 * HOUR); },
+      "time zone changes": () => { process.env.TZ = pick(zones); },
+      "everything goes": () => { if (random() < 0.2) records = []; },
+    };
+
+    process.env.TZ = pick(zones);
+    setRemoteRates({});
+    resetStatsCache();
+    const past: string[] = [];
+    for (let step = 0; step < steps; step += 1) {
+      const name = pick(Object.keys(changes));
+      past.push(name);
+      changes[name]();
+      const whole = aggregate(records, [], [], "all", null, now).daily.map(({ date, cost, sessions }) => ({ date, cost, sessions }));
+      const daily = dailyCosts(records, now);
+      // A cheap exact check first; toEqual on every step would dominate the run.
+      if (JSON.stringify(daily) !== JSON.stringify(whole)) {
+        expect(daily, `seed ${seed} in ${process.env.TZ} after: ${past.join(", ")}`).toEqual(whole);
+        throw new Error("Different, though toEqual sees no difference.");
+      }
+    }
+  }
+
+  it("never differs from the full calculation", () => {
+    const histories = Number(process.env.DAILY_HISTORIES ?? 2_000);
+    const first = Number(process.env.DAILY_SEED ?? 0);
+    for (let seed = first; seed < first + histories; seed += 1) run(seed, 12);
+  }, 60_000);
 });

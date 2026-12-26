@@ -105,6 +105,11 @@ export function setRemoteRates(history: RateHistory): void {
   remoteRates = history;
 }
 
+/** Replaced, never edited, so whoever keeps a computed cost can compare it by identity. */
+export function currentRates(): RateHistory {
+  return remoteRates;
+}
+
 export function normalizeModel(model: string): string {
   const trimmed = model.trim().toLowerCase();
   const slash = trimmed.lastIndexOf("/");
