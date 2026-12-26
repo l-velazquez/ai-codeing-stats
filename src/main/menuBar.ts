@@ -68,13 +68,18 @@ export class MenuBar {
     const title = menuBarTitle(state, this.settings);
     const tooltip = `azul-code · Today's API equivalent (USD) · Allowance remaining\n${state.error
       ? `Update failed: ${state.error}` : state.summary ? `Last scan: ${new Date(state.summary.updatedAt).toLocaleTimeString()}` : "Reading local usage…"}\n* Partial pricing, source error, or stale estimate`;
-    // The background loop publishes a state every few seconds; most of them read
-    // identically, and repainting the tray for those is work the menu bar can skip.
-    if (title === this.title && tooltip === this.tooltip) return;
-    this.title = title;
-    this.tooltip = tooltip;
-    this.tray?.setTitle(title, { fontType: "monospacedDigit" });
-    this.tray?.setToolTip(tooltip);
+    // The background loop publishes a state every few seconds, and the tooltip holds
+    // the scan time, so it differs on nearly every one. Setting the title redraws the
+    // menu bar item even when the text is the same; setting the tooltip does not.
+    // Compare them separately so a new scan time alone never redraws the title.
+    if (title !== this.title) {
+      this.title = title;
+      this.tray?.setTitle(title, { fontType: "monospacedDigit" });
+    }
+    if (tooltip !== this.tooltip) {
+      this.tooltip = tooltip;
+      this.tray?.setToolTip(tooltip);
+    }
   }
 
   private createPanel(): BrowserWindow {
