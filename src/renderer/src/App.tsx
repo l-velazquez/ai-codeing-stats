@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import { Info } from "lucide-react";
 import { useThemePreference } from "@renderer/hooks/useThemePreference";
 import type { PageId } from "@renderer/app/routes";
@@ -42,7 +42,7 @@ function AppInner() {
   const { snapshot, status, error, refreshing, reload, applySubscriptions, setError } =
     useSnapshot(range);
 
-  // Hoisted above AnimatePresence, which unmounts the page on every navigation.
+  // Hoisted above the keyed page, which is unmounted on every navigation.
   // Left inside GithubPage this state would be destroyed on each visit, undoing
   // the retained-month behaviour it exists to provide.
   const githubMonth = useGithubMonth();
@@ -62,6 +62,9 @@ function AppInner() {
 
   useEffect(() => window.azulCode?.onOpenSettings(openSettings), [openSettings]);
   useDefaultRefresh(reload, refreshing);
+  // A layout effect, so a page opened from halfway down another one is already
+  // at its top in the first frame it paints.
+  useLayoutEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [page]);
   // Allowance is the one figure that goes stale while you sit on the page, and
   // the home screen now projects a runway from it. Refreshing on its own also
   // re-renders the countdown, so the hero cannot silently freeze.
@@ -127,23 +130,23 @@ function AppInner() {
             ) : null}
 
             {status === "ready" && snapshot ? (
-              <AnimatePresence mode="wait" onExitComplete={() => { if (scroll.current) scroll.current.scrollTop = 0; }}>
-                <motion.div className="page-content" key={page} initial={reduceMotion ? false : { opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={reduceMotion ? { opacity: 1 } : { opacity: 0, y: -3 }} transition={{ duration: reduceMotion ? 0 : 0.18 }}>
-                  {page === "overview" ? <OverviewPage
-                      snapshot={snapshot}
-                      navigate={setPage}
-                      github={recentGithub}
-                      dailyCost={dailyCost}
-                      connectingClaude={connectingClaude}
-                      onConnectClaude={() => void connectClaude()}
-                    /> : null}
-                  {page === "plans" ? <PlansPage snapshot={snapshot} connectingClaude={connectingClaude} onConnectClaude={() => void connectClaude()} /> : null}
-                  {page === "models" ? <ModelsPage snapshot={snapshot} /> : null}
-                  {page === "projects" ? <ProjectsPage snapshot={snapshot} /> : null}
-                  {page === "sessions" ? <SessionsPage snapshot={snapshot} /> : null}
-                  {page === "github" ? <GithubPage snapshot={snapshot} month={githubMonth} order={dayOrder} onToggleOrder={toggleDayOrder} /> : null}
-                </motion.div>
-              </AnimatePresence>
+              // Fades in but not out: an exit animation would hold the next page
+              // back until it finished, on every navigation.
+              <motion.div className="page-content" key={page} initial={reduceMotion ? false : { opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduceMotion ? 0 : 0.18 }}>
+                {page === "overview" ? <OverviewPage
+                    snapshot={snapshot}
+                    navigate={setPage}
+                    github={recentGithub}
+                    dailyCost={dailyCost}
+                    connectingClaude={connectingClaude}
+                    onConnectClaude={() => void connectClaude()}
+                  /> : null}
+                {page === "plans" ? <PlansPage snapshot={snapshot} connectingClaude={connectingClaude} onConnectClaude={() => void connectClaude()} /> : null}
+                {page === "models" ? <ModelsPage snapshot={snapshot} /> : null}
+                {page === "projects" ? <ProjectsPage snapshot={snapshot} /> : null}
+                {page === "sessions" ? <SessionsPage snapshot={snapshot} /> : null}
+                {page === "github" ? <GithubPage snapshot={snapshot} month={githubMonth} order={dayOrder} onToggleOrder={toggleDayOrder} /> : null}
+              </motion.div>
             ) : null}
 
             <footer>

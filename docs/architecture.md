@@ -54,7 +54,7 @@ Scans are incremental. The scanner keeps per-file parse results keyed by file id
 
 On failure, the service retains its previous menu bar summary and exposes an error. Renderer snapshot loading retains an existing dashboard on refresh failure and uses a retry state when the first load fails. Request IDs prevent older responses replacing a newer range/month selection.
 
-GitHub uses a separate ten-minute in-memory month cache and renderer month cursor. `useGithubMonth` lives above page transitions, preserving the selected month during navigation. The daily AI cost index reads All history so older contribution months do not depend on the dashboard range. Projects caps GitHub reads at six calendar months; for All, it requests usage from the same exact cutoff so both cost-per-commit figures use comparable periods, while the ledger retains all-time totals.
+GitHub uses a separate ten-minute in-memory month cache and renderer month cursor. `useGithubMonth` lives above the page, which is unmounted on navigation, preserving the selected month. Pages fade in and have no exit animation, so the next page mounts on the click. The daily AI cost index reads All history so older contribution months do not depend on the dashboard range. Projects caps GitHub reads at six calendar months; for All, it requests usage from the same exact cutoff so both cost-per-commit figures use comparable periods, while the ledger retains all-time totals.
 
 ## Bridge contract
 
