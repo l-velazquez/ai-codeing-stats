@@ -85,10 +85,14 @@ export class StatsService {
     if (!silent) this.emit();
     return this.pending;
   };
-  async read(range: RangeKey, refresh = false, since?: number): Promise<StatsSnapshot> {
+  /** Resolves once scanned records can be read; rejects while the last scan stands failed. */
+  async ready(refresh = false): Promise<void> {
     if (refresh || !this.state.summary) await this.refresh();
     else if (this.pending) await this.pending;
     if (this.state.error) throw new Error(this.state.error);
+  }
+  async read(range: RangeKey, refresh = false, since?: number): Promise<StatsSnapshot> {
+    await this.ready(refresh);
     return this.source.read(range, false, since);
   }
   start(): void {

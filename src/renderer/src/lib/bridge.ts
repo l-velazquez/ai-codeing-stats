@@ -1,4 +1,4 @@
-import type { GitHubMonthSnapshot, PricingStatus, RangeKey, StatsSnapshot, Settings, SystemCheckSnapshot } from "@shared/types";
+import type { DailyCost, GitHubMonthSnapshot, PricingStatus, RangeKey, StatsSnapshot, Settings, SystemCheckSnapshot } from "@shared/types";
 import { demoSnapshot } from "@renderer/demo";
 import { demoGithub } from "@renderer/githubDemo";
 import { demoState } from "@renderer/lib/demoState";
@@ -29,6 +29,12 @@ export async function scan(range: RangeKey, refresh = false, since?: number): Pr
     );
   }
   return demoSnapshot(range, since);
+}
+
+/** Cost and sessions of every recorded day, independent of the selected range. */
+export async function fetchDailyCosts(): Promise<DailyCost[]> {
+  if (window.azulCode) return window.azulCode.dailyCosts();
+  return (await scan("all")).daily.map(({ date, cost, sessions }) => ({ date, cost, sessions }));
 }
 
 export async function fetchGithubMonth(month: string, refresh = false): Promise<GitHubMonthSnapshot> {

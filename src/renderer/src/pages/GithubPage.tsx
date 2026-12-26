@@ -12,7 +12,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import type { DayOrder } from "@shared/settings";
-import type { GitHubDay, StatsSnapshot } from "@shared/types";
+import type { GitHubDay } from "@shared/types";
 import { activeDaysInOrder, buildDaySummary, isDayActive, monthLabel } from "@shared/invoice";
 import { buildContributionInsights, type ContributionInsights } from "@shared/contributionInsights";
 import { EmptyState } from "@renderer/components/primitives/EmptyState";
@@ -23,7 +23,7 @@ import { RepoTotals } from "@renderer/components/github/RepoTotals";
 import { ShipClock } from "@renderer/components/github/ShipClock";
 import { ShipRibbon } from "@renderer/components/github/ShipRibbon";
 import { useCopyToClipboard } from "@renderer/hooks/useCopyToClipboard";
-import { useDailyCostIndex } from "@renderer/hooks/useDailyCostIndex";
+import type { DayCost } from "@renderer/hooks/useDailyCostIndex";
 import { useInvoiceExclusions } from "@renderer/hooks/useInvoiceExclusions";
 import type { GithubMonthState } from "@renderer/hooks/useGithubMonth";
 import { openUrl } from "@renderer/lib/bridge";
@@ -47,22 +47,20 @@ function insightStats(insights: ContributionInsights, isCurrentMonth: boolean, a
 }
 
 export function GithubPage({
-  snapshot,
+  dailyCost: ai,
   month: monthState,
   order,
   onToggleOrder,
 }: {
-  snapshot: StatsSnapshot | null;
+  /** Full-history index rather than snapshot.daily, which only covers the selected
+   * range and so hid the correlation on older months entirely. */
+  dailyCost: Map<string, DayCost>;
   month: GithubMonthState;
   order: DayOrder;
   onToggleOrder: () => void;
 }) {
   const { month, currentMonth, data, stale, loading, error, step, reload } = monthState;
   const { copy, stateFor } = useCopyToClipboard();
-
-  // Its own full-history index rather than snapshot.daily, which only covers the
-  // selected range and so hid the correlation on older months entirely.
-  const ai = useDailyCostIndex(snapshot?.generatedAt ?? null);
 
   useRegisterRefresh(reload, loading);
 

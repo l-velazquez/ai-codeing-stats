@@ -47,8 +47,8 @@ function AppInner() {
   // the retained-month behaviour it exists to provide.
   const githubMonth = useGithubMonth();
 
-  // Shared with Contributions so both read the same full-history index rather
-  // than the range-limited snapshot.daily.
+  // Shared with Contributions, so one full-history read serves both rather than
+  // the range-limited snapshot.daily.
   const dailyCost = useDailyCostIndex(snapshot?.generatedAt ?? null);
   // Overview's two-week strip reads the current weeks on its own, so stepping
   // Contributions back to an older month no longer empties the home screen.
@@ -141,7 +141,7 @@ function AppInner() {
                   {page === "models" ? <ModelsPage snapshot={snapshot} /> : null}
                   {page === "projects" ? <ProjectsPage snapshot={snapshot} /> : null}
                   {page === "sessions" ? <SessionsPage snapshot={snapshot} /> : null}
-                  {page === "github" ? <GithubPage snapshot={snapshot} month={githubMonth} order={dayOrder} onToggleOrder={toggleDayOrder} /> : null}
+                  {page === "github" ? <GithubPage dailyCost={dailyCost} month={githubMonth} order={dayOrder} onToggleOrder={toggleDayOrder} /> : null}
                 </motion.div>
               </AnimatePresence>
             ) : null}

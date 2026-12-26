@@ -156,3 +156,26 @@ it("does not restart a timer when stopped during an in-flight scan", async () =>
   await vi.advanceTimersByTimeAsync(0);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("holds other cached reads until the first scan, and refuses them while the last scan stands failed", async () => {
+  let fail = false;
+  let release!: () => void;
+  const refresh = vi.fn(async () => {
+    if (fail) throw new Error("disk unavailable");
+    await new Promise<void>((resolve) => { release = resolve; });
+  });
+  const service = new StatsService({ refresh, read: snapshot });
+  let ready = false;
+  const first = service.ready().then(() => { ready = true; });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(ready).toBe(false);
+  release();
+  await first;
+  await service.ready();
+  expect(refresh).toHaveBeenCalledTimes(1);
+
+  fail = true;
+  await service.refresh();
+  await expect(service.ready()).rejects.toThrow("disk unavailable");
+});

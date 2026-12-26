@@ -3,11 +3,12 @@ import { createReadStream } from "node:fs";
 import { access, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { addTokens, EMPTY_TOKENS, totalTokens } from "../shared/tokenMath";
-import { priceTokens, providerLabel } from "../shared/pricing";
+import { currentRates, priceTokens, providerLabel, type RateHistory } from "../shared/pricing";
 import { monthlyPace, paceWindowStart } from "../shared/projection";
 import type {
+  DailyCost,
   DailyPoint,
   ModelStat,
   ProjectStat,
@@ -547,7 +548,7 @@ interface MutableProvider {
   sessionIds: Set<string>;
 }
 
-function aggregate(
+export function aggregate(
   records: UsageRecord[],
   sources: SourceStatus[],
   subscriptions: SubscriptionUsage[],
@@ -875,6 +876,7 @@ export async function refreshSubscriptions(): Promise<SubscriptionUsage[]> {
 
 /** Test seam: forgets every file, so the next scan re-reads from byte zero. */
 export function resetStatsCache(): void {
+  closedDays = null;
   cachedRecords = null;
   codexFiles.clear();
   claudeFiles.clear();
@@ -890,6 +892,62 @@ export function cachedStats(range: RangeKey, today = false, since?: number): Sta
   if (today) return aggregateToday(cachedRecords.records, cachedRecords.sources, cachedRecords.subscriptions, now);
   return aggregate(cachedRecords.records, cachedRecords.sources, cachedRecords.subscriptions,
     range, since ?? rangeStart(range, now), now);
+}
+
+/** The days before today in `aggregate`'s All result, beside everything they were computed from. */
+let closedDays: { records: UsageRecord[]; rates: RateHistory; starts: string; daily: DailyPoint[]; plain: boolean } | null = null;
+
+/**
+ * When each day begins, and when the last one ends: differs whenever a record could
+ * fall on another day. The hour is there for zones that agree on every one of those
+ * instants, but where only one of them calls it 01:00.
+ */
+function dayStarts(daily: DailyPoint[], end: number): string {
+  return [...daily.map((day) => {
+    const start = new Date(`${day.date}T00:00`);
+    return `${start.getTime()}/${start.getHours()}`;
+  }), end].join();
+}
+
+/**
+ * The costs and session counts of `cachedStats("all").daily`, for the views that
+ * need nothing else from the full history and re-read it on every update.
+ *
+ * There is no second calculation to keep in step: `aggregate` runs over the days
+ * before today, which are kept, and over today, which is small. The kept days are
+ * used only while their records are the same ones, compared one by one rather than
+ * by count or checksum, and the prices and day boundaries have not moved. Records
+ * of unchanged transcripts keep their identity between passes; OpenCode rows are
+ * rebuilt by each pass, so those are compared by value.
+ */
+export function dailyCosts(records: UsageRecord[], now: number): DailyCost[] {
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  const closed: UsageRecord[] = [];
+  const open: UsageRecord[] = [];
+  for (const record of records) (record.timestamp < midnight ? closed : open).push(record);
+  const rates = currentRates();
+  let kept = closedDays;
+  if (
+    kept === null || kept.rates !== rates || kept.starts !== dayStarts(kept.daily, midnight) ||
+    kept.records.length !== closed.length ||
+    !kept.records.every((record, index) => record === closed[index] || isDeepStrictEqual(record, closed[index]))
+  ) {
+    const daily = aggregate(closed, [], [], "all", null, midnight - 1).daily;
+    // Where clocks change at midnight a day starts at 01:00, and `aggregate`'s walk
+    // over the days then stops one short, so two parts would not add up to the whole.
+    const plain = daily.every((day) => new Date(`${day.date}T00:00`).getHours() === 0);
+    kept = closedDays = { records: closed, rates, starts: dayStarts(daily, midnight), daily, plain };
+  }
+  const today = () => aggregate(open, [], [], "7d", midnight, now).daily;
+  const daily = closed.length === 0 ? today()
+    : kept.plain ? [...kept.daily, ...today()]
+    : aggregate(records, [], [], "all", null, now).daily;
+  return daily.map(({ date, cost, sessions }) => ({ date, cost, sessions }));
+}
+
+export function cachedDailyCosts(): DailyCost[] {
+  if (cachedRecords === null) throw new Error("Usage has not been scanned yet.");
+  return dailyCosts(cachedRecords.records, Date.now());
 }
 
 export function aggregateToday(records: UsageRecord[], sources: SourceStatus[], subscriptions: SubscriptionUsage[], now: number): StatsSnapshot {

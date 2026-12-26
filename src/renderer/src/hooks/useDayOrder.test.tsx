@@ -19,7 +19,8 @@ vi.mock("@renderer/lib/bridge", () => ({
 
 const { useDayOrder } = await import("./useDayOrder");
 
-const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
+// Inside act, so pending updates are applied before it returns, however busy the machine is.
+const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
 
 beforeEach(() => {
   writes.length = 0;

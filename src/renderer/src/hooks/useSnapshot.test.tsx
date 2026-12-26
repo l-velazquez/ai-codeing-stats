@@ -25,7 +25,8 @@ function snapshotFixture(cost: number) {
   return { generatedAt: Date.now(), summary: { cost }, subscriptions: [], warnings: [] } as never;
 }
 
-const flush = () => new Promise((resolve) => setTimeout(resolve, 60));
+// Inside act, so pending updates are applied before it returns, however busy the machine is.
+const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
 
 beforeEach(() => {
   calls.length = 0;

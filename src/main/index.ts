@@ -8,7 +8,7 @@ import { resolveTheme, themeBackground, type Settings } from "../shared/settings
 import { fetchGithubMonth } from "./github";
 import { githubRemotes } from "./gitRemotes";
 import { installClaudeStatusLine } from "./claudeStatusLine";
-import { cachedStats, markPricingChanged, refreshStats, statsRevision } from "./scanner";
+import { cachedDailyCosts, cachedStats, markPricingChanged, refreshStats, statsRevision } from "./scanner";
 import { LIVE_INTERVAL_MS, StatsService, WATCHED_INTERVAL_MS } from "./statsService";
 import { SourceWatcher, transcriptWatchTargets } from "./sourceWatcher";
 import { MenuBar } from "./menuBar";
@@ -176,6 +176,10 @@ app.whenReady().then(() => {
       throw new Error("Invalid usage start time.");
     }
     return stats.read(range, refresh === true, since as number | undefined);
+  });
+  ipcMain.handle("azul-code:daily-costs", async () => {
+    await stats.ready();
+    return cachedDailyCosts();
   });
   ipcMain.handle("azul-code:subscriptions", async () => (await stats.read("7d")).subscriptions);
   ipcMain.handle("azul-code:menubar-get", () => stats.getState());

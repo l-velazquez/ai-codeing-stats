@@ -46,6 +46,8 @@ flowchart LR
 
 `StatsService` is the refresh owner for all windows. Startup invalidates the scanner cache and scans sources. Concurrent refresh requests share a promise. The service builds the menu bar summary from records since local midnight and publishes change notifications. Dashboard range reads reuse cached normalized records and aggregate them on demand.
 
+The full-history daily costs have their own call, because Overview and Contributions need them after every update whatever range is selected. `App` reads them once and shares them with Contributions. `cachedDailyCosts()` returns the same days, costs, and session counts as `daily` in an All snapshot, using the same `aggregate()`: once for the days before today, which it keeps, and once for today. The kept days are used only while their records compare equal one by one and the prices and local day boundaries are the same, so an edited, deleted, or newly found old transcript, a price change, midnight, and a time zone change all recompute them. If any day in the history starts later than 00:00, because clocks changed at midnight, it computes the whole history each time.
+
 A `SourceWatcher` watches the directories every source writes to -- both transcript trees recursively, plus the Claude status-line capture directory and the OpenCode database directory, where the `-wal` file is the signal. Events are throttled, not debounced on a resetting timer: the first event after a quiet spell schedules a scan about a second out, events until then ride along with it, anything arriving mid-scan earns exactly one more, and two scans are never closer than two seconds. A provider with no directory is skipped, and the watcher reports how many targets it took.
 
 The service schedules its next scan after completion, within its poll interval or at the next local midnight. That interval is five seconds when nothing is watched and fifteen when the watcher is running, because the poll is then only a safety net: a missed event, a provider installed after launch, and the midnight rollover. Suspend stops the timer; resume starts it again. Closing the dashboard does not stop the service on macOS. The scanner also has a two-second cache for direct callers, but service refresh explicitly invalidates it.
@@ -62,7 +64,7 @@ GitHub uses a separate ten-minute in-memory month cache and renderer month curso
 
 | Bridge group | Operations |
 | --- | --- |
-| Usage | `scan(range, refresh?, since?)`, `subscriptions()`, `onStatsChanged()` |
+| Usage | `scan(range, refresh?, since?)`, `dailyCosts()`, `subscriptions()`, `onStatsChanged()` |
 | Claude setup | `setupClaudeStatusLine()` |
 | GitHub/system | `github(month, refresh?)`, `systemChecks()` |
 | Preferences | `settings.get()`, `settings.set(patch)`, `onSettingsChanged()` |
