@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Codex | `~/.codex/sessions/**/*.jsonl` | Session metadata and turn context identify model/workspace; token-count events supply request usage |
 | Claude Code | `~/.claude/projects/**/*.jsonl` | Assistant message usage supplies counts, model, session, workspace, and optional `costUSD` |
-| OpenCode | `~/.local/share/opencode/opencode.db` | `sqlite3 -json` reads metered rows from the `session` table |
+| OpenCode | `~/.local/share/opencode/opencode.db` | `sqlite3 -json` reads metered rows from the `session` table when the database files changed |
 
 Custom agent home directories and arbitrary import locations are not configurable in the current app. Sources are rescanned rather than imported into a permanent azul-code usage database. Removing source history changes future totals.
 

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { access, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -413,13 +414,50 @@ function openCodeModel(value: string): string {
   return value || "Unknown OpenCode model";
 }
 
+/** Digest of the last query output, so any value the dashboard shows counts as a change. */
 let openCodeSignature: string | null = null;
 
-/** The session table is small and indexed, so it is re-queried in full every pass. */
+/** The last good read, and the files it was read from. Null whenever the next pass must query. */
+let openCodeCache: { files: string; result: ScanResult } | null = null;
+
+/** How long the files must have been still before their stat is taken as proof of their content. */
+const OPENCODE_SETTLED_MS = 2_000;
+
+/** How long a read waits for OpenCode to finish a checkpoint instead of failing the pass. */
+const OPENCODE_BUSY_MS = 2_000;
+
+/**
+ * Identifies the database's content on disk without opening it. Commits land in
+ * the -wal first, so both files count; an empty -wal holds nothing and is the same
+ * as none, which matters because our own query can create one.
+ */
+async function openCodeFiles(database: string): Promise<{ key: string; newest: number }> {
+  let newest = 0;
+  const identify = async (path: string): Promise<string> => {
+    try {
+      const info = await stat(path, { bigint: true });
+      if (path !== database && info.size === 0n) return "";
+      newest = Math.max(newest, Number(info.mtimeMs));
+      return `${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.ino}`;
+    } catch {
+      return "";
+    }
+  };
+  const key = `${await identify(database)}|${await identify(`${database}-wal`)}`;
+  return { key, newest };
+}
+
+/**
+ * Re-queries the session table only when the database files changed. Besides the
+ * spawn this saves, opening a database nobody else has open rewrites its -shm,
+ * which the directory watcher reports: querying every pass made each scan the
+ * cause of the next one.
+ */
 async function scanOpenCode(database: string): Promise<ScanResult & { changed: boolean }> {
   if (!(await exists(database))) {
     const changed = openCodeSignature !== null;
     openCodeSignature = null;
+    openCodeCache = null;
     return {
       records: [],
       changed,
@@ -435,11 +473,19 @@ async function scanOpenCode(database: string): Promise<ScanResult & { changed: b
     };
   }
 
+  // Taken before the query: a write that lands during it must look new next pass.
+  // That includes our own, when closing the database checkpoints a leftover -wal.
+  const checkedAt = Date.now();
+  const files = await openCodeFiles(database);
+  if (openCodeCache?.files === files.key) return { ...openCodeCache.result, changed: false };
+  openCodeCache = null;
+
   try {
     const query = `SELECT id, directory, model, agent, cost, tokens_input, tokens_output,
       tokens_reasoning, tokens_cache_read, tokens_cache_write, time_created, time_updated
       FROM session WHERE tokens_input > 0 OR tokens_output > 0 OR cost > 0;`;
-    const { stdout } = await execFileAsync("sqlite3", ["-json", database, query], {
+    // The dot command, unlike PRAGMA busy_timeout, prints nothing into the JSON.
+    const { stdout } = await execFileAsync("sqlite3", ["-json", "-cmd", `.timeout ${OPENCODE_BUSY_MS}`, database, query], {
       maxBuffer: 20 * 1024 * 1024,
     });
     const rows = (stdout.trim() ? JSON.parse(stdout) : []) as OpenCodeRow[];
@@ -465,12 +511,12 @@ async function scanOpenCode(database: string): Promise<ScanResult & { changed: b
       reportedCost: Number.isFinite(Number(row.cost)) ? Number(row.cost) : null,
       dedupeKey: `opencode:${row.id}`,
     }));
-    const signature = `${records.length}:${records.reduce((total, record) => total + record.timestamp, 0)}`;
+    // OpenCode can add tokens and cost without moving time_updated.
+    const signature = createHash("sha256").update(stdout).digest("hex");
     const changed = signature !== openCodeSignature;
     openCodeSignature = signature;
-    return {
+    const result: ScanResult = {
       records,
-      changed,
       source: {
         provider: "opencode",
         label: "OpenCode",
@@ -481,6 +527,10 @@ async function scanOpenCode(database: string): Promise<ScanResult & { changed: b
         detail: `${records.length.toLocaleString()} metered sessions`,
       },
     };
+    // SQLite writes the -wal shortly before the commit becomes visible, so a stat
+    // this fresh may describe data the query did not see yet. Look again next pass.
+    if (checkedAt - files.newest > OPENCODE_SETTLED_MS) openCodeCache = { files: files.key, result };
+    return { ...result, changed };
   } catch (error) {
     const changed = openCodeSignature !== null;
     openCodeSignature = null;
@@ -879,6 +929,7 @@ export function resetStatsCache(): void {
   codexFiles.clear();
   claudeFiles.clear();
   openCodeSignature = null;
+  openCodeCache = null;
   subscriptionSignature = "";
   sourceSignature = "";
 }
