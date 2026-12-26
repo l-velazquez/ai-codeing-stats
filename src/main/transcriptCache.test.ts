@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { appendFile, chmod, copyFile, mkdir, rename, stat, truncate, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, copyFile, mkdir, rename, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { serialize } from "node:v8";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const home = { path: "" };
@@ -16,7 +15,7 @@ const {
   cachedStats, refreshStats, resetStatsCache, saveTranscripts, setTranscriptCachePath,
   TRANSCRIPT_SAVE_INTERVAL_MS, transcriptSaveDue,
 } = await import("./scanner");
-const { decodeTranscripts, encodeTranscripts, TRANSCRIPT_CACHE_VERSION, writeTranscriptCache } = await import("./transcriptCache");
+const { readTranscriptCache, writeTranscriptCache } = await import("./transcriptCache");
 
 let folder = "";
 let cache = "";
@@ -81,18 +80,12 @@ async function saveFrom(path = cache) {
   saveTranscripts();
   return snapshot;
 }
-/** Changes the saved file while keeping it well formed. */
-function editSaved(edit: (files: ReturnType<typeof decodeTranscripts>) => void): void {
-  const files = decodeTranscripts(readFileSync(cache));
-  edit(files);
-  writeTranscriptCache(cache, { codex: files.codex!, claude: files.claude! });
-}
 /** Marks the saved results, so a test can tell whether a file was reused or parsed again. */
-function markSaved(path: string): void {
-  editSaved(({ claude: files }) => {
-    const file = files!.get(path)!;
-    files!.set(path, { ...file, records: file.records.map((record) => ({ ...record, model: "from-cache" })) });
-  });
+async function markSaved(path: string, change: { dev?: number } = {}): Promise<void> {
+  const files = (await readTranscriptCache(cache))!;
+  const file = files.claude.get(path)!;
+  files.claude.set(path, { ...file, ...change, records: file.records.map((record) => ({ ...record, model: "from-cache" })) });
+  writeTranscriptCache(cache, files);
 }
 const reused = (snapshot: { models: { model: string }[] }) => snapshot.models.some(({ model }) => model === "from-cache");
 
@@ -102,7 +95,7 @@ describe("a second launch", () => {
     expect(first.summary.totalTokens).toBe(100 + 200 + 300 + 30 + 30 + 6);
     expect(await launch(cache)).toEqual(first);
     expect(await cold()).toEqual(first);
-    markSaved(claude);
+    await markSaved(claude);
     expect(reused(await launch(cache))).toBe(true);
   });
 
@@ -112,12 +105,12 @@ describe("a second launch", () => {
       assistant("d", 4, { requestId: undefined, costUSD: 0, cwd: "/tmp/\u0000odd" }),
     ].join(""));
     await saveFrom();
-    const { codex: codexFiles, claude: claudeFiles } = decodeTranscripts(readFileSync(cache));
-    expect(claudeFiles?.get(claude)?.records.map(({ dedupeKey, reportedCost }) => [dedupeKey, reportedCost])).toEqual([
+    const saved = (await readTranscriptCache(cache))!;
+    expect(saved.claude.get(claude)?.records.map(({ dedupeKey, reportedCost }) => [dedupeKey, reportedCost])).toEqual([
       ["line\nbreak:r-line\nbreak", null], ["ünï-🙂-\ud800:r-ünï-🙂-\ud800", 0.25], [null, null], ["d:", 0],
     ]);
-    const again = decodeTranscripts(encodeTranscripts({ codex: codexFiles!, claude: claudeFiles! }));
-    expect(again).toEqual({ codex: codexFiles, claude: claudeFiles });
+    writeTranscriptCache(cache, saved);
+    expect(await readTranscriptCache(cache)).toEqual(saved);
   });
 
   // Each case is compared with a launch that has no saved file at all.
@@ -138,6 +131,17 @@ describe("a second launch", () => {
     },
     "added": () => copyFile(claude, join(home.path, ".claude", "projects", "demo", "c.jsonl"))
       .then(() => appendFile(join(home.path, ".claude", "projects", "demo", "c.jsonl"), assistant("new", 5))),
+    "replaced by an older copy with its old times": async () => {
+      await writeFile(`${claude}.tmp`, assistant("a", 100) + assistant("b", 999));
+      const { atime, mtime } = await stat(claude);
+      await utimes(`${claude}.tmp`, atime, mtime);
+      await rename(`${claude}.tmp`, claude);
+    },
+    "replaced by a symbolic link": async () => {
+      await writeFile(join(home.path, "elsewhere"), assistant("x", 1));
+      rmSync(claude);
+      await symlink(join(home.path, "elsewhere"), claude);
+    },
     "removed with its whole provider": async () => rmSync(join(home.path, ".claude"), { recursive: true }),
     "left with a half-written last line": () => appendFile(claude, assistant("d", 400).slice(0, 80)),
   };
@@ -149,13 +153,14 @@ describe("a second launch", () => {
     if (!name.includes("half-written")) expect(after).not.toEqual(before);
   });
 
-  it("resumes only the new part of a transcript that grew", async () => {
+  it("parses a transcript that grew while the app was closed from its beginning", async () => {
+    // The end of the old part is unchanged, so only the beginning shows that this is not an append.
+    const rest = Array.from({ length: 40 }, (_, index) => assistant(`rest-${index}`, 1)).join("");
+    expect(rest.length).toBeGreaterThan(4096);
+    await writeFile(claude, assistant("a", 100) + rest);
     await saveFrom();
-    markSaved(claude);
-    await appendFile(claude, assistant("d", 400));
-    const snapshot = await launch(cache);
-    expect(reused(snapshot)).toBe(true);
-    expect(snapshot.models.some(({ model }) => model === "claude-sonnet-5")).toBe(true);
+    await writeFile(claude, assistant("a", 900) + rest + assistant("d", 400));
+    expect(await launch(cache)).toEqual(await cold());
   });
 
   it("finishes a line that was half written when the app last saved", async () => {
@@ -173,8 +178,10 @@ describe("a second launch", () => {
     // first own turn, and with a repeated token count right after the restart.
     await writeFile(codex, meta({ forked_from_id: "parent" }) + turn("gpt-5.5-codex") + tokens(10, 100) + tokens(11, 200));
     await saveFrom();
+    await launch(cache);
     await appendFile(codex, tokens(12, 300) + tokens(500, 9_000) + tokens(500, 9_500, 40) + tokens(501, 9_900, 50));
-    const after = await launch(cache);
+    await refreshStats();
+    const after = { ...cachedStats("all"), generatedAt: 0 };
     expect(after).toEqual(await cold());
     expect(after.sources.find(({ provider }) => provider === "codex")?.records).toBe(2);
     expect(after.subscriptions.find(({ provider }) => provider === "codex")?.windows[0].usedPercent).toBe(50);
@@ -197,40 +204,23 @@ describe("a second launch", () => {
   });
 });
 
-describe("a volume that got another device number after a restart", () => {
-  const renumber = () => editSaved((files) => {
-    for (const map of [files.codex!, files.claude!] as Map<string, { dev: number }>[]) {
-      for (const [path, file] of map) map.set(path, { ...file, dev: file.dev + 1 });
-    }
-  });
-
-  it("is still recognised by content, and saved with its new number", async () => {
-    const first = await saveFrom();
-    renumber();
-    expect(await launch(cache)).toEqual(first);
-    saveTranscripts();
-    expect(decodeTranscripts(readFileSync(cache)).claude?.get(claude)?.dev).toBe(statSync(claude).dev);
-    markSaved(claude);
-    renumber();
-    expect(reused(await launch(cache))).toBe(true);
-  });
-
-  it("is parsed again when the content before the resume point differs", async () => {
-    await saveFrom();
-    markSaved(claude);
-    renumber();
-    editSaved(({ claude: files }) => { files!.set(claude, { ...files!.get(claude)!, tail: "different" }); });
-    expect(reused(await launch(cache))).toBe(false);
-  });
+it("still recognises transcripts on a volume that got another device number after a restart", async () => {
+  await saveFrom();
+  await markSaved(claude, { dev: statSync(claude).dev + 1 });
+  expect(reused(await launch(cache))).toBe(true);
+  // From here on the running app compares with the new number.
+  await appendFile(claude, assistant("d", 400));
+  await refreshStats();
+  expect(reused({ ...cachedStats("all") })).toBe(true);
 });
 
 describe("a saved file that cannot be trusted", () => {
   const damage: Record<string, (data: Buffer) => Buffer> = {
     "empty": () => Buffer.alloc(0),
     "cut in half": (data) => data.subarray(0, data.length >> 1),
-    "cut inside its header": (data) => data.subarray(0, 10),
+    "cut inside its seal": (data) => data.subarray(0, 10),
     "missing its last byte": (data) => data.subarray(0, -1),
-    // Still a believable number, so only the digest can tell.
+    // Still a believable number, so only the seal can tell.
     "changed in a single token count": (data) => {
       const copy = Buffer.from(data);
       const position = copy.indexOf(Buffer.from(new Float64Array([300]).buffer));
@@ -238,47 +228,65 @@ describe("a saved file that cannot be trusted", () => {
       Buffer.from(new Float64Array([301]).buffer).copy(copy, position);
       return copy;
     },
-    "from another version": (data) => Buffer.from(data.toString("latin1").replace(
-      `transcripts ${TRANSCRIPT_CACHE_VERSION}\n`, `transcripts ${TRANSCRIPT_CACHE_VERSION + 1}\n`), "latin1"),
     "something else entirely": () => Buffer.from(JSON.stringify({ version: 1, records: [] })),
-    "random bytes": () => Buffer.from(Array.from({ length: 5_000 }, (_, index) => (index * 7_919) % 251)),
-    "a valid header around something else": () => sealed(Buffer.from("not serialized data")),
-    "a valid header around other data": () => sealed(serialize({ codex: 1, claude: { strings: [], files: [{ count: 3 }] } })),
+    // Undamaged, but not sealed by any build.
+    "sealed by its content alone": (data) =>
+      Buffer.concat([createHash("sha256").update(data.subarray(32)).digest(), data.subarray(32)]),
   };
-  function sealed(payload: Buffer): Buffer {
-    const header = readFileSync(cache).subarray(0, `azul-code transcripts ${TRANSCRIPT_CACHE_VERSION}\n`.length);
-    return Buffer.concat([header, createHash("sha256").update(payload).digest(), payload]);
-  }
 
   it.each(Object.keys(damage))("is ignored and replaced when it is %s", async (name) => {
     const expected = await saveFrom();
-    markSaved(claude);
+    await markSaved(claude);
     await writeFile(cache, damage[name](readFileSync(cache)));
     expect(await launch(cache)).toEqual(expected);
     expect(transcriptSaveDue()).toBe(true);
     saveTranscripts();
-    expect(decodeTranscripts(readFileSync(cache)).claude?.size).toBe(2);
+    expect((await readTranscriptCache(cache))?.claude.size).toBe(2);
+  });
+});
+
+describe("a file from another build", () => {
+  afterEach(() => {
+    vi.doUnmock("node:fs");
+    vi.unstubAllEnvs();
+    vi.resetModules();
   });
 
-  it("restores the other provider completely when one has a single bad value", async () => {
+  it("is not used once anything in the compiled code changed", async () => {
     await saveFrom();
-    const broken: ((file: Record<string, unknown>) => unknown)[] = [
-      (file) => ({ ...file, offset: -1 }),
-      (file) => ({ ...file, mtimeMs: Number.NaN }),
-      (file) => ({ ...file, ino: "1" }),
-      (file) => ({ ...file, context: { state: {}, subscription: null } }),
-      (file) => ({ ...file, records: [{ ...(file.records as object[])[0], timestamp: Number.NaN }] }),
-      (file) => ({ ...file, records: [{ ...(file.records as object[])[0], tokens: { uncachedInput: -1 } }] }),
-      (file) => ({ ...file, records: [{ ...(file.records as object[])[0], reportedCost: Infinity }] }),
-    ];
-    const good = decodeTranscripts(readFileSync(cache));
-    for (const breakFile of broken) {
-      const bad = new Map(good.codex!);
-      bad.set(codex, breakFile(good.codex!.get(codex) as unknown as Record<string, unknown>) as never);
-      const result = decodeTranscripts(encodeTranscripts({ codex: bad, claude: good.claude! }));
-      expect(result.codex).toBeNull();
-      expect(result.claude).toEqual(good.claude);
-    }
+    vi.resetModules();
+    const same = await import("./transcriptCache");
+    expect(await same.readTranscriptCache(cache)).not.toBeNull();
+
+    vi.resetModules();
+    vi.doMock("node:fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs")>();
+      return { ...actual, readFileSync: (path: string) => Buffer.concat([actual.readFileSync(path), Buffer.from(" ")]) };
+    });
+    const updated = await import("./transcriptCache");
+    expect(await updated.readTranscriptCache(cache)).toBeNull();
+  });
+
+  it("is not used in another time zone, which can change how a date is read", async () => {
+    await saveFrom();
+    vi.resetModules();
+    vi.stubEnv("TZ", Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Tokyo" ? "Europe/Oslo" : "Asia/Tokyo");
+    const moved = await import("./transcriptCache");
+    expect(await moved.readTranscriptCache(cache)).toBeNull();
+  });
+
+  it("is neither read nor written when the running code cannot be identified", async () => {
+    await saveFrom();
+    const before = readFileSync(cache);
+    vi.resetModules();
+    vi.doMock("node:fs", async (importOriginal) => ({
+      ...await importOriginal<typeof import("node:fs")>(), readFileSync: () => { throw new Error("unreadable"); },
+    }));
+    const unknown = await import("./transcriptCache");
+    expect(await unknown.readTranscriptCache(cache)).toBeNull();
+    unknown.writeTranscriptCache(cache, { codex: new Map(), claude: new Map() });
+    expect(readFileSync(cache).equals(before)).toBe(true);
+    expect(existsSync(`${cache}.tmp`)).toBe(false);
   });
 });
 
@@ -302,18 +310,20 @@ describe("saving", () => {
   });
 
   it("is due after a slow first scan, then only after the interval and a change", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
     await launch(cache);
     expect(transcriptSaveDue()).toBe(true);
     saveTranscripts();
-    vi.setSystemTime(Date.now() + TRANSCRIPT_SAVE_INTERVAL_MS);
+    vi.advanceTimersByTime(TRANSCRIPT_SAVE_INTERVAL_MS);
     expect(transcriptSaveDue()).toBe(false);
 
     await launch(cache);
     await appendFile(claude, assistant("d", 400));
     await refreshStats();
     expect(transcriptSaveDue()).toBe(false);
-    vi.setSystemTime(Date.now() + TRANSCRIPT_SAVE_INTERVAL_MS);
+    vi.advanceTimersByTime(TRANSCRIPT_SAVE_INTERVAL_MS);
+    // Setting the clock back must not postpone it.
+    vi.setSystemTime(0);
     expect(transcriptSaveDue()).toBe(true);
   });
 
@@ -375,35 +385,50 @@ it("notices a transcript rewritten in place and larger while the app is running"
   expect(running).toEqual(await cold());
 });
 
-/**
- * What the parsers made of the fixture below in each version. If this fails, a
- * parser changed: raise TRANSCRIPT_CACHE_VERSION and ADD the new value. Never
- * edit an existing one, or saved files from the old parser stay in use.
- */
-const FINGERPRINTS: Record<number, string> = {
-  1: "4b54f0a10cbb5fcc",
-};
-
-it("has a new version whenever the parsers read the same transcripts differently", async () => {
-  await writeFile(claude, [
-    assistant("a", 1), assistant("a", 1), assistant("cost", 2, { costUSD: 0.5 }), assistant("", 3, { requestId: "" }),
-    assistant("synthetic", 4, { message: { id: "s", model: "<synthetic>", usage: { output_tokens: 4 } } }),
-    assistant("cache", 5, { message: { id: "c", model: "claude-opus-5", usage: {
-      input_tokens: 1.9, output_tokens: 5, cache_read_input_tokens: 7, cache_creation_input_tokens: 11,
-      cache_creation: { ephemeral_5m_input_tokens: 2, ephemeral_1h_input_tokens: 3 },
-    } } }),
-    assistant("invalid", 6, { timestamp: "never" }), assistant("bare", 7, { cwd: undefined, sessionId: undefined }),
-    line({ type: "user", usage: 1 }), "{\"usage\" broken\n",
-  ].join(""));
-  await writeFile(codex, [
-    tokens(1, 0), meta({ source: { subagent: { thread_spawn: { parent_thread_id: "p" } } } }), meta({ id: "ignored" }),
-    turn("gpt-5.5-codex"), tokens(10, 100), tokens(11, 900), tokens(500, 9_000), tokens(500, 9_100, 40), turn("gpt-5.5"),
-    tokens(501, 9_900, 250), line({ type: "event_msg", timestamp: at(9_950), payload: { type: "token_count", info: null,
-      rate_limits: { secondary: { used_percent: 7, window_minutes: 10_080, resets_at: 2_000_000_000 } } } }),
-  ].join(""));
-  await saveFrom();
-  const saved = decodeTranscripts(readFileSync(cache));
-  const parsed = [saved.codex!, saved.claude!].map((files) =>
-    [...files.values()].map(({ offset, records, context }) => ({ offset, records, context })));
-  expect(createHash("sha256").update(JSON.stringify(parsed)).digest("hex").slice(0, 16)).toBe(FINGERPRINTS[TRANSCRIPT_CACHE_VERSION]);
+/** Any mix of changes, launches, crashes, and damage must show what a first launch would show. */
+it("matches a full parse after 200 random changes and launches", async () => {
+  let seed = 20_261_226;
+  const random = (limit: number): number => {
+    seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff;
+    return Math.floor((seed / 0x80000000) * limit);
+  };
+  const folderOf = { claude: join(claude, ".."), codex: join(codex, "..") };
+  let id = 0;
+  const content = (provider: "claude" | "codex"): string => {
+    id += 1;
+    if (provider === "claude") return assistant(`n-${random(4) === 0 ? random(id) : id}`, 1 + random(500));
+    return [turn(`gpt-5.${random(3)}-codex`), tokens(1 + random(4), id * 700, random(100)), meta({ id: `m-${id}`, forked_from_id: "p" })][random(3)];
+  };
+  await launch(cache);
+  for (let step = 0; step < 200; step += 1) {
+    const provider = random(2) === 0 ? "claude" : "codex";
+    const path = join(folderOf[provider], `${"abcdef"[random(6)]}.jsonl`);
+    const old = existsSync(path) ? readFileSync(path) : Buffer.alloc(0);
+    const times = existsSync(path) ? statSync(path) : null;
+    const actions: (() => Promise<unknown>)[] = [
+      () => appendFile(path, content(provider)),
+      () => appendFile(path, content(provider) + content(provider).slice(0, 30)),
+      () => writeFile(path, content(provider) + content(provider)),
+      () => writeFile(path, Buffer.concat([Buffer.from(content(provider)), old])),
+      async () => rmSync(path, { force: true }),
+      async () => { if (times !== null) await truncate(path, random(times.size + 1)); },
+      async () => {
+        await writeFile(`${path}.tmp`, content(provider));
+        if (times !== null) await utimes(`${path}.tmp`, times.atime, times.mtime);
+        await rename(`${path}.tmp`, path);
+      },
+      async () => { if (times !== null) await writeFile(path, old.toString().replace(/"output_tokens":\d/, `"output_tokens":${1 + random(9)}`)); },
+      async () => { if (times !== null) await utimes(path, times.atime, times.mtime); },
+      () => refreshStats(),
+      async () => saveTranscripts(),
+      async () => { if (existsSync(cache)) await truncate(cache, random(statSync(cache).size)); },
+    ];
+    await actions[random(actions.length)]();
+    if (random(3) > 0) continue;
+    if (random(2) === 0) saveTranscripts(); // otherwise the app crashed
+    const restored = await launch(cache);
+    const expected = await cold();
+    expect(restored, `step ${step}`).toEqual(expected);
+    await launch(cache);
+  }
 });

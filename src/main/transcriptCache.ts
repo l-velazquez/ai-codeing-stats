@@ -1,20 +1,28 @@
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { deserialize, serialize } from "node:v8";
-import type { Provider, SubscriptionUsage, SubscriptionWindow, UsageRecord } from "../shared/types";
+import type { SubscriptionUsage, UsageRecord } from "../shared/types";
 import type { CodexState } from "./transcripts";
 
 /**
- * Version of what the parsers produce and of this file's layout.
- *
- * Bump it with ANY change to what a transcript line turns into: parseCodexLine,
- * parseClaudeLine, parseCodexSubscription, the line filters in scanner.ts,
- * CodexState, or UsageRecord. An unchanged transcript is never parsed again, so
- * without a bump the old parser's numbers stay on screen for good. The
- * fingerprint test in transcriptCache.test.ts fails when a bump is missing.
+ * Identifies the code whose results are saved: this whole bundle, parsers
+ * included, plus the two things outside it that decide how a date is read. An
+ * unchanged transcript is never parsed again, so results from any other build
+ * must not be used, or an old parser's numbers would stay on screen for good.
+ * Read once at startup: an update can replace the file while this code still runs.
  */
-export const TRANSCRIPT_CACHE_VERSION = 1;
+const BUILD = ((): Buffer | null => {
+  try {
+    return createHash("sha256")
+      .update(readFileSync(import.meta.filename))
+      .update(`${process.versions.v8} ${Intl.DateTimeFormat().resolvedOptions().timeZone}`)
+      .digest();
+  } catch {
+    // Unknown code cannot vouch for its results: nothing is loaded or saved.
+    return null;
+  }
+})();
 
 /** How much of a transcript, ending at the resume offset, has to be unchanged to resume there. */
 const TAIL_BYTES = 4096;
@@ -76,12 +84,12 @@ export function sameTail(path: string, file: TranscriptFile<unknown>): boolean {
 
 /**
  * Columns instead of objects: a large history decodes about four times faster
- * than JSON and takes a third of the space, because models, sessions, and
- * workspaces repeat on nearly every record.
+ * and takes a third of the space, because models, sessions, and workspaces
+ * repeat on nearly every record.
  */
-interface Section {
+interface Columns<C> {
   strings: string[];
-  files: { path: string; count: number; context: unknown; [field: string]: unknown }[];
+  files: (Omit<TranscriptFile<C>, "records"> & { path: string; count: number })[];
   timestamp: Float64Array;
   model: Uint32Array;
   session: Uint32Array;
@@ -97,23 +105,18 @@ interface Section {
 const TOKEN_FIELDS = 6;
 const NO_KEY = 0xffffffff;
 
-function encodeSection(files: Map<string, TranscriptFile<unknown>>): Section {
+function toColumns<C>(files: Map<string, TranscriptFile<C>>): Columns<C> {
   let total = 0;
   for (const file of files.values()) total += file.records.length;
-  const strings: string[] = [];
   const indexes = new Map<string, number>();
   const intern = (value: string): number => {
-    let index = indexes.get(value);
-    if (index === undefined) {
-      index = strings.length;
-      strings.push(value);
-      indexes.set(value, index);
-    }
+    const index = indexes.get(value) ?? indexes.size;
+    if (index === indexes.size) indexes.set(value, index);
     return index;
   };
   const keys: string[] = [];
-  const section: Section = {
-    strings, files: [], keys: "",
+  const columns: Columns<C> = {
+    strings: [], files: [], keys: "",
     timestamp: new Float64Array(total),
     model: new Uint32Array(total),
     session: new Uint32Array(total),
@@ -123,215 +126,82 @@ function encodeSection(files: Map<string, TranscriptFile<unknown>>): Section {
     keyLength: new Uint32Array(total),
   };
   let row = 0;
-  for (const [path, { records, restored: _restored, ...file }] of files) {
-    section.files.push({ ...file, path, count: records.length });
-    for (const record of records) {
-      const { tokens } = record;
-      section.timestamp[row] = record.timestamp;
-      section.model[row] = intern(record.model);
-      section.session[row] = intern(record.sessionId);
-      section.workspace[row] = intern(record.workspace);
-      section.cost[row] = record.reportedCost ?? Number.NaN;
-      section.tokens.set([
+  for (const [path, { records, ...file }] of files) {
+    columns.files.push({ ...file, path, count: records.length });
+    for (const { tokens, ...record } of records) {
+      columns.timestamp[row] = record.timestamp;
+      columns.model[row] = intern(record.model);
+      columns.session[row] = intern(record.sessionId);
+      columns.workspace[row] = intern(record.workspace);
+      columns.cost[row] = record.reportedCost ?? Number.NaN;
+      columns.tokens.set([
         tokens.uncachedInput, tokens.cachedInput, tokens.cacheWrite5m,
         tokens.cacheWrite1h, tokens.output, tokens.reasoning,
       ], row * TOKEN_FIELDS);
-      section.keyLength[row] = record.dedupeKey?.length ?? NO_KEY;
+      columns.keyLength[row] = record.dedupeKey?.length ?? NO_KEY;
       if (record.dedupeKey !== null) keys.push(record.dedupeKey);
       row += 1;
     }
   }
-  section.keys = keys.join("");
-  return section;
+  columns.strings = [...indexes.keys()];
+  columns.keys = keys.join("");
+  return columns;
 }
 
-function check(condition: boolean): asserts condition {
-  if (!condition) throw new Error("The transcript cache is not valid.");
-}
-
-function object(value: unknown): Record<string, unknown> {
-  check(typeof value === "object" && value !== null && !Array.isArray(value));
-  return value as Record<string, unknown>;
-}
-
-function string(value: unknown): string {
-  check(typeof value === "string");
-  return value;
-}
-
-function finite(value: unknown): number {
-  check(typeof value === "number" && Number.isFinite(value));
-  return value;
-}
-
-function count(value: unknown): number {
-  check(Number.isInteger(value) && (value as number) >= 0);
-  return value as number;
-}
-
-function boolean(value: unknown): boolean {
-  check(typeof value === "boolean");
-  return value;
-}
-
-function column<T extends Float64Array | Uint32Array>(value: unknown, type: new (length: number) => T, length: number): T {
-  check(value instanceof type && value.length === length);
-  return value;
-}
-
-function subscription(value: unknown): SubscriptionUsage | null {
-  if (value === null) return null;
-  const usage = object(value);
-  check(usage.provider === "codex" && usage.state === "live" && Array.isArray(usage.windows) && usage.windows.length > 0);
-  return {
-    provider: "codex",
-    state: "live",
-    plan: usage.plan === null ? null : string(usage.plan),
-    updatedAt: finite(usage.updatedAt),
-    windows: usage.windows.map((entry): SubscriptionWindow => {
-      const window = object(entry);
-      return {
-        label: string(window.label),
-        usedPercent: finite(window.usedPercent),
-        windowMinutes: finite(window.windowMinutes),
-        resetsAt: finite(window.resetsAt),
-      };
-    }),
-    detail: string(usage.detail),
-  };
-}
-
-function codexContext(value: unknown): CodexContext {
-  const context = object(value);
-  const state = object(context.state);
-  return {
-    state: {
-      model: string(state.model),
-      sessionId: string(state.sessionId),
-      workspace: string(state.workspace),
-      lastSignature: state.lastSignature === null ? null : string(state.lastSignature),
-      sawMeta: boolean(state.sawMeta),
-      suppressingFork: boolean(state.suppressingFork),
-      forkAnchor: finite(state.forkAnchor),
-    },
-    subscription: subscription(context.subscription),
-  };
-}
-
-function noContext(value: unknown): null {
-  check(value === null);
-  return null;
-}
-
-/** Throws on anything unexpected, so a provider is restored completely or not at all. */
-function decodeSection<C>(value: unknown, provider: Provider, context: (value: unknown) => C): Map<string, TranscriptFile<C>> {
-  const section = object(value);
-  const { strings, files } = section;
-  check(Array.isArray(strings) && strings.every((entry) => typeof entry === "string") && Array.isArray(files));
-  const total = files.reduce<number>((sum, file) => sum + count(object(file).count), 0);
-  const timestamp = column(section.timestamp, Float64Array, total);
-  const model = column(section.model, Uint32Array, total);
-  const session = column(section.session, Uint32Array, total);
-  const workspace = column(section.workspace, Uint32Array, total);
-  const cost = column(section.cost, Float64Array, total);
-  const tokens = column(section.tokens, Float64Array, total * TOKEN_FIELDS);
-  const keyLength = column(section.keyLength, Uint32Array, total);
-  const keys = string(section.keys);
-
-  const restored = new Map<string, TranscriptFile<C>>();
+function fromColumns<C>(columns: Columns<C>, provider: "codex" | "claude"): Map<string, TranscriptFile<C>> {
+  const { strings, timestamp, model, session, workspace, cost, tokens, keys, keyLength } = columns;
+  const files = new Map<string, TranscriptFile<C>>();
   let row = 0;
   let key = 0;
-  for (const entry of files) {
-    const file = object(entry);
-    const path = string(file.path);
-    check(!restored.has(path));
+  for (const { path, count, ...file } of columns.files) {
     const records: UsageRecord[] = [];
-    for (const end = row + count(file.count); row < end; row += 1) {
+    for (const end = row + count; row < end; row += 1) {
       const at = row * TOKEN_FIELDS;
-      let dedupeKey: string | null = null;
-      if (keyLength[row] !== NO_KEY) {
-        check(key + keyLength[row] <= keys.length);
-        dedupeKey = keys.slice(key, key += keyLength[row]);
-      }
       records.push({
         provider,
-        timestamp: finite(timestamp[row]),
-        model: string(strings[model[row]]),
-        sessionId: string(strings[session[row]]),
-        workspace: string(strings[workspace[row]]),
+        timestamp: timestamp[row],
+        model: strings[model[row]],
+        sessionId: strings[session[row]],
+        workspace: strings[workspace[row]],
         tokens: {
-          uncachedInput: count(tokens[at]),
-          cachedInput: count(tokens[at + 1]),
-          cacheWrite5m: count(tokens[at + 2]),
-          cacheWrite1h: count(tokens[at + 3]),
-          output: count(tokens[at + 4]),
-          reasoning: count(tokens[at + 5]),
+          uncachedInput: tokens[at],
+          cachedInput: tokens[at + 1],
+          cacheWrite5m: tokens[at + 2],
+          cacheWrite1h: tokens[at + 3],
+          output: tokens[at + 4],
+          reasoning: tokens[at + 5],
         },
-        reportedCost: Number.isNaN(cost[row]) ? null : finite(cost[row]),
-        dedupeKey,
+        reportedCost: Number.isNaN(cost[row]) ? null : cost[row],
+        dedupeKey: keyLength[row] === NO_KEY ? null : keys.slice(key, key += keyLength[row]),
       });
     }
-    restored.set(path, {
-      // May exceed `size`: the transcript can grow between its stat and its read.
-      offset: count(file.offset),
-      size: count(file.size),
-      mtimeMs: finite(file.mtimeMs),
-      ctimeMs: finite(file.ctimeMs),
-      ino: count(file.ino),
-      dev: finite(file.dev),
-      tail: file.tail === null ? null : string(file.tail),
-      records,
-      context: context(file.context),
-      restored: true,
-    });
+    files.set(path, { ...file, records, restored: true });
   }
-  check(key === keys.length);
-  return restored;
+  return files;
 }
+
+const SEAL_BYTES = 32;
 
 /**
- * First bytes of the file, followed by a SHA-256 of everything after it. Both are
- * checked before the payload is decoded: a flipped bit in a token count is still
- * a valid number, so no check on the decoded fields could catch it.
+ * Covers the build and every byte after it. A match means this same code wrote
+ * exactly this data, so nothing in it needs checking field by field. A damaged
+ * token count would still be a valid number; only this can tell.
  */
-const HEADER = Buffer.from(`azul-code transcripts ${TRANSCRIPT_CACHE_VERSION}\n`);
-const DIGEST_BYTES = 32;
-
-function digest(payload: Uint8Array): Buffer {
-  return createHash("sha256").update(payload).digest();
+function seal(payload: Uint8Array): Buffer {
+  if (BUILD === null) throw new Error("This build could not be identified.");
+  return createHash("sha256").update(BUILD).update(payload).digest();
 }
 
-export function encodeTranscripts(files: TranscriptFiles): Buffer {
-  const payload = serialize({ codex: encodeSection(files.codex), claude: encodeSection(files.claude) });
-  return Buffer.concat([HEADER, digest(payload), payload]);
-}
-
-/** Null for a provider whose saved state cannot be trusted; it is then parsed from its transcripts. */
-export function decodeTranscripts(data: Buffer): { [K in keyof TranscriptFiles]: TranscriptFiles[K] | null } {
-  const attempt = <T>(decode: () => T): T | null => {
-    try {
-      return decode();
-    } catch {
-      return null;
-    }
-  };
-  const start = HEADER.length + DIGEST_BYTES;
-  const payload = data.subarray(start);
-  const intact = data.length > start && data.subarray(0, HEADER.length).equals(HEADER) &&
-    data.subarray(HEADER.length, start).equals(digest(payload));
-  const sections = intact ? attempt(() => object(deserialize(payload))) : null;
-  return {
-    codex: attempt(() => decodeSection(sections?.codex, "codex", codexContext)),
-    claude: attempt(() => decodeSection(sections?.claude, "claude", noContext)),
-  };
-}
-
-export async function readTranscriptCache(path: string): Promise<ReturnType<typeof decodeTranscripts>> {
+/** Null when the file is missing, damaged, or from another build; everything is then parsed. */
+export async function readTranscriptCache(path: string): Promise<TranscriptFiles | null> {
   try {
-    return decodeTranscripts(await readFile(path));
+    const data = await readFile(path);
+    const payload = data.subarray(SEAL_BYTES);
+    if (!data.subarray(0, SEAL_BYTES).equals(seal(payload))) return null;
+    const saved = deserialize(payload) as { codex: Columns<CodexContext>; claude: Columns<null> };
+    return { codex: fromColumns(saved.codex, "codex"), claude: fromColumns(saved.claude, "claude") };
   } catch {
-    // Missing or unreadable: the transcripts are still there to parse.
-    return { codex: null, claude: null };
+    return null;
   }
 }
 
@@ -339,10 +209,11 @@ export async function readTranscriptCache(path: string): Promise<ReturnType<type
 export function writeTranscriptCache(path: string, files: TranscriptFiles): void {
   const temporary = `${path}.tmp`;
   try {
+    const payload = serialize({ codex: toColumns(files.codex), claude: toColumns(files.claude) });
     // A crash can leave a temporary file behind; "wx" then makes this a new one,
     // which is what guarantees the mode below.
     rmSync(temporary, { force: true });
-    writeFileSync(temporary, encodeTranscripts(files), { mode: 0o600, flag: "wx" });
+    writeFileSync(temporary, Buffer.concat([seal(payload), payload]), { mode: 0o600, flag: "wx" });
     renameSync(temporary, path);
   } catch {
     // A full disk or read-only folder only costs the next launch a slower start.

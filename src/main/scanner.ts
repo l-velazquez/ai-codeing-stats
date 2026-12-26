@@ -202,21 +202,21 @@ async function readChangedFiles<C>(
       if (cache.delete(path)) changed = true;
       continue;
     }
-    const cached = cache.get(path);
-    // macOS numbers volumes in the order they attach, so a restart can change dev
-    // for every file at once. A restored entry may differ there, but then has to
-    // match on content below.
-    const sameFile = cached !== undefined && cached.ino === info.ino && (cached.dev === info.dev || cached.restored === true);
-    if (sameFile && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
-      if (cached.restored !== true) continue;
-      // Nothing watched this file between launches, so it must also have kept its
-      // ctime, which an edit that puts the old mtime back cannot fake.
-      if (cached.ctimeMs === info.ctimeMs && (cached.dev === info.dev || sameTail(path, cached))) {
-        if (cached.dev !== info.dev) unsaved = true;
-        cache.set(path, { ...cached, dev: info.dev, restored: undefined });
+    const saved = cache.get(path);
+    if (saved?.restored === true) {
+      // Nothing watched this file while the app was closed, so it is reused only
+      // when it did not change at all, and otherwise parsed from the beginning.
+      // ctime also shows an edit that put the old mtime back. dev is left out:
+      // macOS numbers volumes in the order they attach, so a restart can change it.
+      if (saved.ino === info.ino && saved.size === info.size && saved.mtimeMs === info.mtimeMs && saved.ctimeMs === info.ctimeMs) {
+        cache.set(path, { ...saved, dev: info.dev, restored: undefined });
         continue;
       }
+      cache.delete(path);
     }
+    const cached = cache.get(path);
+    const sameFile = cached !== undefined && cached.ino === info.ino && cached.dev === info.dev;
+    if (sameFile && cached.size === info.size && cached.mtimeMs === info.mtimeMs) continue;
 
     // Resume only a growing file with the same identity. A same-size edit,
     // truncation, rewrite in place, or atomic replacement must be parsed from the beginning.
@@ -230,8 +230,6 @@ async function readChangedFiles<C>(
       offset = await readLinesFrom(path, previous?.offset ?? 0, (line) => parse(line, context, emit));
     } catch {
       // A live rollout can rotate while it is being read; keep the rest of the scan.
-      // A restored entry was not confirmed in this run, so it is not kept either.
-      if (cached?.restored === true) cache.delete(path);
       continue;
     }
 
@@ -280,7 +278,8 @@ export const TRANSCRIPT_SAVE_INTERVAL_MS = 10 * 60_000;
 let transcriptCachePath: string | null = null;
 let restoring: Promise<void> | null = null;
 let unsaved = false;
-let savedAt = 0;
+/** Uptime rather than the time of day, which can be set back. */
+let savedAt = -Infinity;
 
 /**
  * Keeps parsed transcripts in this file between launches. Call it before the
@@ -290,21 +289,21 @@ export function setTranscriptCachePath(path: string | null): void {
   transcriptCachePath = path;
   restoring = null;
   unsaved = false;
-  savedAt = 0;
+  savedAt = -Infinity;
 }
 
 async function restoreTranscripts(path: string): Promise<void> {
-  const { codex, claude } = await readTranscriptCache(path);
-  for (const [file, entry] of codex ?? []) codexFiles.set(file, entry);
-  for (const [file, entry] of claude ?? []) claudeFiles.set(file, entry);
-  // After a full restore the file on disk is current enough to wait a whole
-  // interval. Otherwise the first scan was a slow one and is worth saving soon.
-  if (codex !== null && claude !== null) savedAt = Date.now();
+  const saved = await readTranscriptCache(path);
+  // Then the first scan parses everything, which is worth saving soon.
+  if (saved === null) return;
+  for (const [file, entry] of saved.codex) codexFiles.set(file, entry);
+  for (const [file, entry] of saved.claude) claudeFiles.set(file, entry);
+  savedAt = performance.now();
 }
 
 /** Not before the first scan is complete, or a slow one would be saved half done and then wait an interval. */
 export function transcriptSaveDue(): boolean {
-  return transcriptCachePath !== null && cachedRecords !== null && unsaved && Date.now() - savedAt >= TRANSCRIPT_SAVE_INTERVAL_MS;
+  return transcriptCachePath !== null && cachedRecords !== null && unsaved && performance.now() - savedAt >= TRANSCRIPT_SAVE_INTERVAL_MS;
 }
 
 /** Safe during a scan: every entry is replaced whole, and a missing one is parsed again. */
@@ -313,7 +312,7 @@ export function saveTranscripts(): void {
   writeTranscriptCache(transcriptCachePath, { codex: codexFiles, claude: claudeFiles });
   // Also after a failed write, so a full disk is not retried on every tick.
   unsaved = false;
-  savedAt = Date.now();
+  savedAt = performance.now();
 }
 
 async function scanCodex(root: string): Promise<ScanResult & { changed: boolean }> {

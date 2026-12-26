@@ -55,17 +55,14 @@ Scans are incremental. The scanner keeps per-file parse results keyed by file id
 
 ### Parsed transcripts between launches
 
-The per-file results are also saved to `transcripts.cache` in the user-data directory and loaded before the first scan, so a launch re-reads only what changed while the app was closed. `index.ts` passes the path to the scanner; without one, as in tests, nothing is loaded or written. The file is only a shortcut, and any doubt means parsing again:
+The per-file results are also saved to `transcripts.cache` in the user-data directory and loaded before the first scan, so a launch parses only the transcripts that changed while the app was closed. `index.ts` passes the path to the scanner; without one, as in tests, nothing is loaded or written. The file is only a shortcut, and any doubt means parsing again:
 
-- **The whole file** is ignored when its header does not carry the current `TRANSCRIPT_CACHE_VERSION` or its SHA-256 does not match, which covers truncated, damaged, foreign, older, and newer files.
-- **One provider** is ignored when any of its fields has an unexpected type or value. It is restored completely or not at all.
-- **One transcript** is parsed again unless its inode, size, mtime, and ctime all match, or it grew and the bytes before the resume offset match. The device number may differ if those bytes match: macOS numbers volumes in the order they attach, so it can change with a restart.
+- **The whole file** is used only when it starts with the SHA-256 of the running build and all its data. That covers damage, foreign files, and every other version of the app. The build is identified by hashing the compiled main bundle, which holds the parsers, together with the V8 version and the time zone. No version number has to be raised by hand, and the first launch after an update that changes the main process parses everything once. `verify:build` fails if the main process is ever split into several files, because one of them could then change unnoticed.
+- **One transcript** is reused only when its inode, size, mtime, and ctime are all unchanged. Otherwise it is parsed from its beginning, also when it only grew: resuming is for the running app. The device number is not compared, because macOS numbers volumes in the order they attach and a restart can change it.
 
 Records are saved per file before duplicates across files are removed, together with what the Codex parser remembers between lines. Costs calculated from prices are never saved, so new prices apply to old usage.
 
-**Raise `TRANSCRIPT_CACHE_VERSION` with any change to what the parsers produce.** Unchanged transcripts are not parsed again, so without a new version the old results stay. A fingerprint test over fixed transcripts fails when a change it covers has no new version; extend its fixture when a parser learns something new.
-
-The file is written about three seconds after a first scan that had to parse everything, at most every ten minutes after that when something changed, and on quit. Encoding runs on the main process, so it is never done on every tick. Writes go to a temporary file that is renamed into place; a crash or a failed write leaves the previous file, and the next launch reads the difference. Only the instance that holds the single-instance lock sets the path.
+The file is written about three seconds after a first scan that had to parse everything, at most every ten minutes after that when something changed, and on quit. Encoding runs on the main process, so it is never done on every tick. Writes go to a temporary file that is renamed into place; a crash or a failed write leaves the previous file, and the next launch parses what differs. Only the instance that holds the single-instance lock sets the path.
 
 On failure, the service retains its previous menu bar summary and exposes an error. Renderer snapshot loading retains an existing dashboard on refresh failure and uses a retry state when the first load fails. Request IDs prevent older responses replacing a newer range/month selection.
 
