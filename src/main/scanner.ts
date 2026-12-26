@@ -8,6 +8,7 @@ import { addTokens, EMPTY_TOKENS, totalTokens } from "../shared/tokenMath";
 import { priceTokens, providerLabel } from "../shared/pricing";
 import { monthlyPace, paceWindowStart } from "../shared/projection";
 import type {
+  DailyCost,
   DailyPoint,
   ModelStat,
   ProjectStat,
@@ -800,6 +801,7 @@ export function statsRevision(): number {
 
 /** New prices change every cost without any file changing, so they count as new usage. */
 export function markPricingChanged(): void {
+  closedDays = null;
   revision += 1;
 }
 
@@ -875,6 +877,7 @@ export async function refreshSubscriptions(): Promise<SubscriptionUsage[]> {
 
 /** Test seam: forgets every file, so the next scan re-reads from byte zero. */
 export function resetStatsCache(): void {
+  closedDays = null;
   cachedRecords = null;
   codexFiles.clear();
   claudeFiles.clear();
@@ -890,6 +893,91 @@ export function cachedStats(range: RangeKey, today = false, since?: number): Sta
   if (today) return aggregateToday(cachedRecords.records, cachedRecords.sources, cachedRecords.subscriptions, now);
   return aggregate(cachedRecords.records, cachedRecords.sources, cachedRecords.subscriptions,
     range, since ?? rangeStart(range, now), now);
+}
+
+interface DayTotal extends DailyCost {
+  readonly first: number;
+  readonly last: number;
+}
+
+/** Totals for days before today, beside the exact records they were summed from. */
+let closedDays: { records: UsageRecord[]; days: DayTotal[] } | null = null;
+
+/** Unchanged transcripts keep their record objects between passes; OpenCode rows are rebuilt by each one. */
+function sameUsage(a: UsageRecord, b: UsageRecord): boolean {
+  return a === b || (
+    a.timestamp === b.timestamp && a.provider === b.provider && a.sessionId === b.sessionId &&
+    a.model === b.model && a.reportedCost === b.reportedCost &&
+    a.tokens.uncachedInput === b.tokens.uncachedInput && a.tokens.cachedInput === b.tokens.cachedInput &&
+    a.tokens.cacheWrite5m === b.tokens.cacheWrite5m && a.tokens.cacheWrite1h === b.tokens.cacheWrite1h &&
+    a.tokens.output === b.tokens.output
+  );
+}
+
+/** Sums in the same order as `aggregate`, so floating-point totals match it to the last bit. */
+function sumDays(records: UsageRecord[]): DayTotal[] {
+  const days = new Map<string, { cost: number; sessions: Set<string>; first: number; last: number }>();
+  for (const record of [...records].sort((a, b) => a.timestamp - b.timestamp)) {
+    const date = localDay(record.timestamp);
+    let day = days.get(date);
+    if (day === undefined) {
+      day = { cost: 0, sessions: new Set(), first: record.timestamp, last: record.timestamp };
+      days.set(date, day);
+    }
+    day.cost += priceTokens(record.model, record.tokens, record.reportedCost, record.timestamp).cost;
+    day.sessions.add(`${record.provider}:${record.sessionId || record.timestamp}`);
+    day.last = record.timestamp;
+  }
+  return [...days].map(([date, day]) => ({ ...day, date, sessions: day.sessions.size }));
+}
+
+/**
+ * The `daily` costs and session counts of `cachedStats("all")`, for the views that
+ * need nothing else from the full history. They are re-read on every update, so
+ * days before today are summed once and reused.
+ *
+ * Reuse is decided by comparing the records themselves, not a count or checksum:
+ * an edited, deleted, or newly found old transcript, and the first call after
+ * midnight, all change the list and re-sum it. A time zone change moves the days
+ * under the same records, so each day's ends are checked too. Prices are the one
+ * input that cannot be seen here; `markPricingChanged` drops the totals.
+ */
+export function cachedDailyCosts(): DailyCost[] {
+  if (cachedRecords === null) throw new Error("Usage has not been scanned yet.");
+  const now = Date.now();
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  const today = midnight.getTime();
+
+  const known = closedDays?.records ?? [];
+  let same = closedDays !== null &&
+    closedDays.days.every((day) => localDay(day.first) === day.date && localDay(day.last) === day.date);
+  let count = 0;
+  const open: UsageRecord[] = [];
+  for (const record of cachedRecords.records) {
+    if (record.timestamp < today) {
+      same = same && count < known.length && sameUsage(known[count], record);
+      count += 1;
+    } else if (record.timestamp <= now) open.push(record);
+  }
+  if (closedDays === null || !same || count !== known.length) {
+    const records = cachedRecords.records.filter((record) => record.timestamp < today);
+    closedDays = { records, days: sumDays(records) };
+  }
+
+  const days = [...closedDays.days, ...sumDays(open)];
+  const byDate = new Map(days.map((day) => [day.date, day]));
+  const daily: DailyCost[] = [];
+  // The same walk as `aggregate`, so quiet days are listed as zero there and here.
+  const cursor = new Date(days[0]?.first ?? now);
+  cursor.setHours(0, 0, 0, 0);
+  while (cursor <= midnight) {
+    const date = localDay(cursor.getTime());
+    const day = byDate.get(date);
+    daily.push({ date, cost: day?.cost ?? 0, sessions: day?.sessions ?? 0 });
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return daily;
 }
 
 export function aggregateToday(records: UsageRecord[], sources: SourceStatus[], subscriptions: SubscriptionUsage[], now: number): StatsSnapshot {

@@ -3,11 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { GitHubDay, GitHubMonthSnapshot } from "@shared/types";
 import type { DayOrder } from "@shared/settings";
+import type { DayCost } from "@renderer/hooks/useDailyCostIndex";
 import { RefreshProvider } from "@renderer/providers/RefreshProvider";
 
-// The real index calls scan("all") through the bridge; the page only reads it
-// for the per-day AI chip, which is not what these tests are about.
-vi.mock("@renderer/hooks/useDailyCostIndex", () => ({ useDailyCostIndex: () => new Map() }));
 vi.mock("@renderer/lib/bridge", () => ({
   openUrl: () => {},
   readSettings: () => Promise.resolve({ invoiceExcludedRepos: [] }),
@@ -41,11 +39,11 @@ const snapshot: GitHubMonthSnapshot = {
   totals: { commits: 4, activeDays: 3, repos: 1, pullRequests: 0 },
 };
 
-function renderPage(order: DayOrder, onToggleOrder = () => {}) {
+function renderPage(order: DayOrder, onToggleOrder = () => {}, dailyCost = new Map<string, DayCost>()) {
   return render(
     <RefreshProvider>
       <GithubPage
-        snapshot={null}
+        dailyCost={dailyCost}
         order={order}
         onToggleOrder={onToggleOrder}
         month={{
@@ -92,6 +90,12 @@ describe("GithubPage day order", () => {
     renderPage("oldest", onToggleOrder);
     await userEvent.click(screen.getByRole("button", { name: /oldest first/i }));
     expect(onToggleOrder).toHaveBeenCalledOnce();
+  });
+
+  it("pairs days with the index App already read, without fetching its own", () => {
+    // The bridge mock has no usage call, so a second read here would fail the render.
+    renderPage("oldest", undefined, new Map([["2026-09-03", { sessions: 2, cost: 1.5 }]]));
+    expect(screen.getByText(/2 AI sessions/)).toBeInTheDocument();
   });
 
   it("opens only the most recent day and expands the rest on demand", async () => {

@@ -49,12 +49,31 @@ export function useSnapshot(range: RangeKey): SnapshotState {
   }, []);
 
   useEffect(() => {
+    // Never gated on visibility: the window is created hidden and shown once it is ready.
     void load(range);
-    const unsubscribe = window.azulCode?.onStatsChanged?.(() => { void load(range); });
+    // Updates arrive every few seconds while an agent works, and nobody can see
+    // a hidden, minimised, or fully covered window. Remember that it fell behind
+    // and catch up the moment it is visible again.
+    let stale = false;
+    const unsubscribe = window.azulCode?.onStatsChanged?.(() => {
+      if (document.visibilityState === "hidden") stale = true;
+      else void load(range);
+    });
+    const catchUp = () => {
+      if (!stale || document.visibilityState === "hidden") return;
+      stale = false;
+      void load(range);
+    };
+    document.addEventListener("visibilitychange", catchUp);
     const unsubscribeState = window.azulCode?.menuBar?.onChange((state) => {
       if (state.error) setError(state.error);
     });
-    return () => { unsubscribe?.(); unsubscribeState?.(); requestId.current += 1; };
+    return () => {
+      unsubscribe?.();
+      unsubscribeState?.();
+      document.removeEventListener("visibilitychange", catchUp);
+      requestId.current += 1;
+    };
   }, [load, range]);
 
   const reload = useCallback(() => void load(range, true), [load, range]);

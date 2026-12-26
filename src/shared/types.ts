@@ -34,6 +34,9 @@ export interface DailyPoint {
   readonly byProvider: Record<Provider, number>;
 }
 
+/** What one local day cost, without the rest of a snapshot. */
+export type DailyCost = Pick<DailyPoint, "date" | "cost" | "sessions">;
+
 export interface ModelStat {
   readonly model: string;
   readonly provider: Provider;
@@ -217,6 +220,8 @@ export interface AzulCodeBridge {
   resources: () => Promise<import("./diagnostics").ResourceSnapshot>;
   /** `since` restricts All history to an exact start, for matching contribution periods. */
   scan: (range: RangeKey, refresh?: boolean, since?: number) => Promise<StatsSnapshot>;
+  /** Every recorded day, whatever range is selected. */
+  dailyCosts: () => Promise<DailyCost[]>;
   onStatsChanged: (listener: () => void) => () => void;
   onSettingsChanged: (listener: (settings: Settings) => void) => () => void;
   menuBar: {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import type { DailyPoint } from "@shared/types";
-import { scan } from "@renderer/lib/bridge";
+import type { DailyCost } from "@shared/types";
+import { fetchDailyCosts } from "@renderer/lib/bridge";
 
 export interface DayCost {
   readonly sessions: number;
@@ -14,18 +14,19 @@ export interface DayCost {
  * which is the one place the app connects spend to output. It used to read
  * `snapshot.daily`, which only covers the selected range: on the default 30-day
  * range an older month showed no correlation at all, and on 7d the chips
- * vanished from most of the current month. Scanning the full history once gives
- * the month view its own source. Main caches the parsed records, so this is
- * cheap after the first call.
+ * vanished from most of the current month. This reads the full history through
+ * its own narrow call: it runs again after every usage update, and asking for the
+ * whole "all" snapshot made main re-aggregate and send every session each time.
+ * App calls it once and shares the result with each page that needs it.
  */
 export function useDailyCostIndex(generatedAt: number | null): Map<string, DayCost> {
-  const [daily, setDaily] = useState<DailyPoint[]>([]);
+  const [daily, setDaily] = useState<DailyCost[]>([]);
 
   useEffect(() => {
     let cancelled = false;
-    void scan("all")
-      .then((snapshot) => {
-        if (!cancelled) setDaily(snapshot.daily);
+    void fetchDailyCosts()
+      .then((next) => {
+        if (!cancelled) setDaily(next);
       })
       .catch(() => {
         // The correlation chips are additive; losing them must not break the page.

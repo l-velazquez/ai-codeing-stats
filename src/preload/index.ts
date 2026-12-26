@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import { customAccentVars, normalizeHexColor } from "../shared/settings";
 import type { MenuBarState } from "../shared/menuBar";
 import type { ResolvedTheme, Settings, ThemePreference } from "../shared/types";
-import type { GitHubMonthSnapshot, PricingStatus, RangeKey, StatsSnapshot, SubscriptionUsage, SystemCheckSnapshot, AzulCodeBridge } from "../shared/types";
+import type { DailyCost, GitHubMonthSnapshot, PricingStatus, RangeKey, StatsSnapshot, SubscriptionUsage, SystemCheckSnapshot, AzulCodeBridge } from "../shared/types";
 
 function argValue(flag: string): string | null {
   const prefix = `--${flag}=`;
@@ -31,6 +31,7 @@ function initialState(): AzulCodeBridge["initial"] {
 const bridge: AzulCodeBridge = {
   resources: () => ipcRenderer.invoke("azul-code:resources"),
   scan: (range: RangeKey, refresh?: boolean, since?: number) => ipcRenderer.invoke("azul-code:scan", range, refresh, since) as Promise<StatsSnapshot>,
+  dailyCosts: () => ipcRenderer.invoke("azul-code:daily-costs") as Promise<DailyCost[]>,
   onStatsChanged: (listener) => subscribe("azul-code:stats-changed", listener),
   onSettingsChanged: (listener) => subscribe("azul-code:settings-changed", listener),
   onOpenSettings: (listener) => subscribe("azul-code:open-settings", listener),

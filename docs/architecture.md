@@ -46,6 +46,10 @@ flowchart LR
 
 `StatsService` is the refresh owner for all windows. Startup invalidates the scanner cache and scans sources. Concurrent refresh requests share a promise. The service builds the menu bar summary from records since local midnight and publishes change notifications. Dashboard range reads reuse cached normalized records and aggregate them on demand.
 
+The full-history daily costs have their own call, because Overview and Contributions need them after every update whatever range is selected. `cachedDailyCosts()` returns the same days, costs, and session counts as `daily` in an All snapshot, and keeps the totals of days before today. It reuses them only while the records behind them compare equal one by one and still fall on the same local days, so an edited, deleted, or newly found old transcript, midnight, and a time zone change re-sum them; `markPricingChanged()` drops them. Any of those costs one full pass over the history.
+
+The dashboard does not re-read usage while its page reports `hidden`, which on macOS covers a hidden, minimised, or fully covered window. It remembers that an update arrived and re-reads as soon as it is visible. The first load is not held back, since a window is created hidden and shown when ready. Main keeps scanning for the menu bar.
+
 A `SourceWatcher` watches the directories every source writes to -- both transcript trees recursively, plus the Claude status-line capture directory and the OpenCode database directory, where the `-wal` file is the signal. Events are throttled, not debounced on a resetting timer: the first event after a quiet spell schedules a scan about a second out, events until then ride along with it, anything arriving mid-scan earns exactly one more, and two scans are never closer than two seconds. A provider with no directory is skipped, and the watcher reports how many targets it took.
 
 The service schedules its next scan after completion, within its poll interval or at the next local midnight. That interval is five seconds when nothing is watched and fifteen when the watcher is running, because the poll is then only a safety net: a missed event, a provider installed after launch, and the midnight rollover. Suspend stops the timer; resume starts it again. Closing the dashboard does not stop the service on macOS. The scanner also has a two-second cache for direct callers, but service refresh explicitly invalidates it.
@@ -54,7 +58,7 @@ Scans are incremental. The scanner keeps per-file parse results keyed by file id
 
 On failure, the service retains its previous menu bar summary and exposes an error. Renderer snapshot loading retains an existing dashboard on refresh failure and uses a retry state when the first load fails. Request IDs prevent older responses replacing a newer range/month selection.
 
-GitHub uses a separate ten-minute in-memory month cache and renderer month cursor. `useGithubMonth` lives above page transitions, preserving the selected month during navigation. The daily AI cost index reads All history so older contribution months do not depend on the dashboard range. Projects caps GitHub reads at six calendar months; for All, it requests usage from the same exact cutoff so both cost-per-commit figures use comparable periods, while the ledger retains all-time totals.
+GitHub uses a separate ten-minute in-memory month cache and renderer month cursor. `useGithubMonth` lives above page transitions, preserving the selected month during navigation. The daily AI cost index reads All history once in `App` and is shared with Contributions, so older contribution months do not depend on the dashboard range. Projects caps GitHub reads at six calendar months; for All, it requests usage from the same exact cutoff so both cost-per-commit figures use comparable periods, while the ledger retains all-time totals.
 
 ## Bridge contract
 
@@ -62,7 +66,7 @@ GitHub uses a separate ten-minute in-memory month cache and renderer month curso
 
 | Bridge group | Operations |
 | --- | --- |
-| Usage | `scan(range, refresh?, since?)`, `subscriptions()`, `onStatsChanged()` |
+| Usage | `scan(range, refresh?, since?)`, `dailyCosts()`, `subscriptions()`, `onStatsChanged()` |
 | Claude setup | `setupClaudeStatusLine()` |
 | GitHub/system | `github(month, refresh?)`, `systemChecks()` |
 | Preferences | `settings.get()`, `settings.set(patch)`, `onSettingsChanged()` |
