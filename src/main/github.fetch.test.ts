@@ -4,15 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * Runs the real fetch against a local server, so timeouts, resets, and stalled
- * bodies come from the network stack rather than from a mock of it. Timeouts
- * run 25 times faster than in the app.
+ * bodies come from the network stack rather than from a mock of it. The ten
+ * second idle timeout and the two minute request limit are shortened.
  */
-const SPEEDUP = 25;
+const IDLE_MS = 400;
+const LIMIT_MS = 2_000;
 const MONTH = "2026-09";
 const OTHER_MONTH = "2026-08";
 
 type Kind = "user" | "list" | "commits" | "prs";
-type Fault = "hang" | "reset" | "stall" | "midreset" | "limited" | number;
+type Fault = "hang" | "reset" | "stall" | "midreset" | "slow" | "trickle" | "limited" | number;
 
 let server: Server;
 let repoCount: number;
@@ -67,6 +68,17 @@ function handle(request: IncomingMessage, response: ServerResponse): void {
       if (failure === "midreset") setTimeout(() => request.socket.destroy(), 5);
       return;
     }
+    if (failure === "slow" || failure === "trickle") {
+      // "slow" arrives in 8 parts and takes twice the idle timeout in total.
+      const size = failure === "slow" ? Math.ceil(body.length / 8) : 1;
+      let sent = 0;
+      const timer = setInterval(() => {
+        response.write(body.slice(sent, (sent += size)));
+        if (sent >= body.length) response.end();
+        if (sent >= body.length || response.destroyed) clearInterval(timer);
+      }, IDLE_MS / 4);
+      return;
+    }
     response.end(body);
   }, latency);
 }
@@ -84,8 +96,11 @@ beforeEach(async () => {
 
   const realFetch = globalThis.fetch;
   vi.stubGlobal("fetch", (url: string, init: RequestInit) => realFetch(url.replace("https://api.github.com", root), init));
+  const shorten = (ms: number) => (ms === 10_000 ? IDLE_MS : ms === 120_000 ? LIMIT_MS : ms);
   const realTimeout = AbortSignal.timeout.bind(AbortSignal);
-  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => realTimeout(ms / SPEEDUP));
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => realTimeout(shorten(ms)));
+  const realSetTimeout = globalThis.setTimeout;
+  vi.stubGlobal("setTimeout", (run: () => void, ms: number) => realSetTimeout(run, shorten(ms)));
   clock = Date.now();
   vi.spyOn(Date, "now").mockImplementation(() => clock);
   vi.stubEnv("GITHUB_TOKEN", "synthetic-token");
@@ -167,14 +182,27 @@ describe("a server that stops answering", () => {
     ["commits", "stall"],
   ])("reports %s %s as a timeout", async (kind, mode) => {
     fault = (requested) => (requested === kind ? mode : null);
-    await expect(fetchGithubMonth(MONTH)).rejects.toThrow("GitHub did not answer within 10 seconds");
+    await expect(fetchGithubMonth(MONTH)).rejects.toThrow("GitHub stopped answering");
+    await vi.waitFor(() => expect(open).toBe(0));
+  });
+
+  it.each<Kind>(["user", "list", "commits", "prs"])("waits for a slow %s response that keeps arriving", async (kind) => {
+    fault = (requested) => (requested === kind ? "slow" : null);
+    const snapshot = await fetchGithubMonth(MONTH);
+    expect(snapshot.totals.commits).toBe(3);
+    expect(snapshot.detail).toBe("");
+  });
+
+  it("ends a response that trickles past the request limit", async () => {
+    fault = (kind) => (kind === "list" ? "trickle" : null);
+    await expect(fetchGithubMonth(MONTH)).rejects.toThrow("GitHub stopped answering");
     await vi.waitFor(() => expect(open).toBe(0));
   });
 
   it("gives up after one round of repository timeouts", async () => {
     repoCount = 500;
     fault = (kind) => (kind === "commits" ? "hang" : null);
-    await expect(fetchGithubMonth(MONTH)).rejects.toThrow("did not answer");
+    await expect(fetchGithubMonth(MONTH)).rejects.toThrow("stopped answering");
     expect(requests.commits).toBe(6);
     expect(requests.prs).toBe(0);
   });

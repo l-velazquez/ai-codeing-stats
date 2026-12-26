@@ -12,8 +12,14 @@ const REPO_CONCURRENCY = 6;
 const CACHE_TTL = 10 * 60_000;
 /** How long a failed or incomplete month, or a missing sign-in, is kept before it is checked again. */
 const RETRY_TTL = 60_000;
-/** Per request, body included. GitHub itself gives up on a request after ten seconds. */
-const REQUEST_TIMEOUT = 10_000;
+/**
+ * A request ends when nothing arrives for this long, before the headers or
+ * between parts of the body. It is not a limit on the whole request: on a slow
+ * link six large pages share the bandwidth, and each may need far longer.
+ */
+const IDLE_TIMEOUT = 10_000;
+/** Ends a response that keeps trickling without ever getting anywhere. */
+const REQUEST_LIMIT = 2 * 60_000;
 /** Failures in a row that end a fetch: every concurrent repository read failed. */
 const MAX_FAILURES_IN_A_ROW = REPO_CONCURRENCY;
 /** Timeouts that end a fetch even when other requests succeed in between. */
@@ -269,34 +275,49 @@ interface Session {
   timeouts: number;
 }
 
-async function isRateLimited(response: Response): Promise<boolean> {
+function isRateLimited(response: Response, body: string): boolean {
   if (response.status === 429) return true;
-  if (response.status !== 403) return false;
   // A 403 is also how GitHub refuses one repository, for example when an
   // organization requires single sign-on. Only a limit is worth waiting for.
-  if (response.headers.has("retry-after") || response.headers.get("x-ratelimit-remaining") === "0") return true;
-  return /rate limit/i.test(await response.text());
+  return (
+    response.status === 403 &&
+    (response.headers.has("retry-after") ||
+      response.headers.get("x-ratelimit-remaining") === "0" ||
+      /rate limit/i.test(body))
+  );
 }
 
 async function request<T>(path: string, session: Session): Promise<T> {
-  const response = await fetch(`${API_ROOT}${path}`, {
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${session.token}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "azul-code-local",
-    },
-    // The signal also covers reading the body, so a stalled response ends too.
-    signal: AbortSignal.any([session.abort.signal, AbortSignal.timeout(REQUEST_TIMEOUT)]),
-  });
-  if (response.ok) return (await response.json()) as T;
-  if (response.status === 401) {
-    throw new GithubError("GitHub rejected the stored credentials. Run `gh auth login` to refresh them.", true);
+  const idle = new AbortController();
+  const timer = setTimeout(() => idle.abort(new DOMException("No data received", "TimeoutError")), IDLE_TIMEOUT);
+  try {
+    const response = await fetch(`${API_ROOT}${path}`, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${session.token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "azul-code-local",
+      },
+      signal: AbortSignal.any([session.abort.signal, idle.signal, AbortSignal.timeout(REQUEST_LIMIT)]),
+    });
+    timer.refresh();
+    const decoder = new TextDecoder();
+    let body = "";
+    for await (const chunk of response.body ?? []) {
+      timer.refresh();
+      body += decoder.decode(chunk, { stream: true });
+    }
+    if (response.ok) return JSON.parse(body) as T;
+    if (response.status === 401) {
+      throw new GithubError("GitHub rejected the stored credentials. Run `gh auth login` to refresh them.", true);
+    }
+    if (isRateLimited(response, body)) {
+      throw new GithubError("GitHub API rate limit reached. Try again in a few minutes.", true);
+    }
+    throw new GithubError(`GitHub API request failed (HTTP ${response.status}).`, response.status >= 500);
+  } finally {
+    clearTimeout(timer);
   }
-  if (await isRateLimited(response)) {
-    throw new GithubError("GitHub API rate limit reached. Try again in a few minutes.", true);
-  }
-  throw new GithubError(`GitHub API request failed (HTTP ${response.status}).`, response.status >= 500);
 }
 
 async function ghApi<T>(path: string, session: Session): Promise<T> {
@@ -313,7 +334,7 @@ async function ghApi<T>(path: string, session: Session): Promise<T> {
         ? reason
         : new GithubError(
             timedOut
-              ? `GitHub did not answer within ${REQUEST_TIMEOUT / 1000} seconds. Check your connection and try again.`
+              ? "GitHub stopped answering. Check your connection and try again."
               : "GitHub could not be reached. Check your connection and try again.",
             true,
           );
