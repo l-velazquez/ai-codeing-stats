@@ -4,6 +4,7 @@ import type { GitHubDay } from "@shared/types";
 import { DayCard } from "./DayCard";
 
 const at = new Date(2026, 8, 5, 10, 0).getTime();
+const timeFormat = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
 
 const day: GitHubDay = {
   date: "2026-09-05",
@@ -19,7 +20,7 @@ const day: GitHubDay = {
 };
 
 function renderDay() {
-  return render(<DayCard day={day} ai={new Map()} copyState="idle" onCopy={() => {}} />);
+  return render(<DayCard day={day} aiSessions={undefined} aiCost={undefined} timeFormat={timeFormat} copyState="idle" onCopy={() => {}} />);
 }
 
 describe("DayCard", () => {
@@ -42,7 +43,7 @@ describe("DayCard", () => {
 
   it("collapses to a summary line naming its projects and toggles on click", () => {
     const onToggle = vi.fn();
-    const { container } = render(<DayCard day={day} ai={new Map()} copyState="idle" onCopy={() => {}} expanded={false} onToggle={onToggle} />);
+    const { container } = render(<DayCard day={day} aiSessions={undefined} aiCost={undefined} timeFormat={timeFormat} copyState="idle" onCopy={() => {}} expanded={false} onToggle={onToggle} />);
     expect(container.querySelector(".gh-repo-group")).toBeNull();
     expect(screen.getByText(/webapp, infra/)).toBeInTheDocument();
     const header = screen.getByRole("button", { expanded: false });

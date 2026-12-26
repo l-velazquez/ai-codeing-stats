@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { ChevronRight, ClipboardCopy, Copy, GitBranch, GitPullRequest, Sparkles } from "lucide-react";
 import { CommitLine } from "@renderer/components/github/CommitLine";
 import { PullRequestLine } from "@renderer/components/github/PullRequestLine";
@@ -39,16 +40,22 @@ function groupSummary(group: DayProjectGroup): string {
 /**
  * A busy month is a long scroll, so each day collapses to its header: the date,
  * the counts, and which projects it touched. Expanding shows the commit lines.
+ *
+ * Memoised, because the page re-renders for things no card shows. Everything a
+ * card displays must therefore arrive as a prop: its own day's figures rather
+ * than the whole index, which is a new map after every usage update.
  */
-export function DayCard({ day, ai, copyState, onCopy, expanded = true, onToggle }: {
+export const DayCard = memo(function DayCard({ day, aiSessions, aiCost, timeFormat, copyState, onCopy, expanded = true, onToggle }: {
   day: GitHubDay;
-  ai: ReadonlyMap<string, { sessions: number; cost: number }>;
+  /** This day's local AI activity; undefined when none was recorded. */
+  aiSessions: number | undefined;
+  aiCost: number | undefined;
+  timeFormat: Intl.DateTimeFormat;
   copyState: CopyState;
   onCopy: (day: GitHubDay) => void;
   expanded?: boolean;
   onToggle?: (date: string) => void;
 }) {
-  const aiPoint = ai.get(day.date);
   const groups = groupByProject(day);
   const bodyId = `gh-day-body-${day.date}`;
   return (
@@ -68,9 +75,9 @@ export function DayCard({ day, ai, copyState, onCopy, expanded = true, onToggle 
             {expanded ? null : <em> · {groups.map((group) => group.repo.split("/").at(-1)).join(", ")}</em>}
           </span>
         </button>
-        {aiPoint ? (
+        {aiSessions !== undefined && aiCost !== undefined ? (
           <span className="gh-ai-chip" title="Local AI coding activity measured on this Mac">
-            <Sparkles size={11} />{aiPoint.sessions} AI {aiPoint.sessions === 1 ? "session" : "sessions"} · {money(aiPoint.cost)}
+            <Sparkles size={11} />{aiSessions} AI {aiSessions === 1 ? "session" : "sessions"} · {money(aiCost)}
           </span>
         ) : null}
         <button className="text-action gh-copy" onClick={() => onCopy(day)} data-state={copyState}>
@@ -87,11 +94,11 @@ export function DayCard({ day, ai, copyState, onCopy, expanded = true, onToggle 
               <span>{group.repo}</span>
               <small>{groupSummary(group)}</small>
             </div>
-            {group.commits.map((commit) => <CommitLine key={commit.sha} commit={commit} />)}
+            {group.commits.map((commit) => <CommitLine key={commit.sha} commit={commit} timeFormat={timeFormat} />)}
             {group.pullRequests.map((pullRequest) => <PullRequestLine key={`${group.repo}#${pullRequest.number}`} pullRequest={pullRequest} />)}
           </div>
         ))}
       </div> : null}
     </div>
   );
-}
+});

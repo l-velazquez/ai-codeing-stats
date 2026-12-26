@@ -97,6 +97,12 @@ export function GithubPage({
     requestAnimationFrame(() => document.getElementById(`gh-day-${date}`)?.scrollIntoView({ behavior: "smooth", block: "center" }));
   }, []);
 
+  // One formatter for every commit line: building one costs far more than using it.
+  // A formatter keeps the time zone it was built in, so a Mac that changes zone
+  // needs a new one, which also re-renders the memoised day cards.
+  const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const timeFormat = useMemo(() => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }), [timeZone]);
+
   const activeDays = activeDaysInOrder(data?.days ?? [], order);
   const newestFirst = order === "newest";
   const hasActivity = data ? data.totals.commits > 0 || data.totals.pullRequests > 0 : false;
@@ -182,9 +188,22 @@ export function GithubPage({
                 </div>
               </header>
               <div className="gh-days panel">
-                {activeDays.map((day) => (
-                  <DayCard key={day.date} day={day} ai={ai} copyState={stateFor(day.date)} onCopy={copyDay} expanded={expanded.has(day.date)} onToggle={toggleDay} />
-                ))}
+                {activeDays.map((day) => {
+                  const spend = ai.get(day.date);
+                  return (
+                    <DayCard
+                      key={day.date}
+                      day={day}
+                      aiSessions={spend?.sessions}
+                      aiCost={spend?.cost}
+                      timeFormat={timeFormat}
+                      copyState={stateFor(day.date)}
+                      onCopy={copyDay}
+                      expanded={expanded.has(day.date)}
+                      onToggle={toggleDay}
+                    />
+                  );
+                })}
                 {activeDays.length === 0 ? <EmptyState label="No GitHub activity recorded this month" /> : null}
               </div>
             </div>
