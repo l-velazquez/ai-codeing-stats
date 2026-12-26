@@ -56,6 +56,8 @@ On failure, the service retains its previous menu bar summary and exposes an err
 
 GitHub uses a separate ten-minute in-memory month cache and renderer month cursor. `useGithubMonth` lives above page transitions, preserving the selected month during navigation. The daily AI cost index reads All history so older contribution months do not depend on the dashboard range. Projects caps GitHub reads at six calendar months; for All, it requests usage from the same exact cutoff so both cost-per-commit figures use comparable periods, while the ledger retains all-time totals.
 
+`gitRemotes.ts` reads workspace remotes with at most eight active `git` lookups, shared between callers. A call answers after at most three seconds and reports unanswered folders as `false`, not `null`; their lookups continue and fill the 30-minute cache. A lookup that takes three seconds is ended with `SIGKILL` and its folder is left alone for two minutes. Processes that survive even that give up their place, but no folder gets a second one and no more than 32 exist at once. `useProjectCommits` asks again about unread folders with a delay that doubles from one second to one minute, and starts over at one second whenever an answer arrives.
+
 ## Bridge contract
 
 [`AzulCodeBridge`](../src/shared/types.ts) is the authoritative interface exposed as `window.azulCode`.

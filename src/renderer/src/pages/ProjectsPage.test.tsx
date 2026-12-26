@@ -9,6 +9,7 @@ const cutoff = new Date(2026, 5, 1).getTime();
 const project = { name: "webapp", path: "/projects/webapp", cost: 600, tokens: 1000, sessions: 1, providers: ["claude" as const], lastActive: now };
 const requests = { months: [] as string[], cutoffs: [] as (number | undefined)[] };
 let scanImpl: (since?: number) => Promise<StatsSnapshot>;
+let remotesImpl: (paths: string[]) => Promise<Record<string, string | null | false>>;
 
 function usage(since: number | null, cost = 600): StatsSnapshot {
   return {
@@ -31,7 +32,7 @@ function github(month: string): GitHubMonthSnapshot {
 
 vi.mock("@renderer/lib/bridge", () => ({
   fetchGithubMonth: async (month: string) => { requests.months.push(month); return github(month); },
-  fetchGithubRemotes: async () => ({ "/projects/webapp": "acme/webapp" }),
+  fetchGithubRemotes: (paths: string[]) => remotesImpl(paths),
   scan: (_range: string, _refresh: boolean, since?: number) => { requests.cutoffs.push(since); return scanImpl(since); },
 }));
 
@@ -42,6 +43,7 @@ beforeEach(() => {
   requests.months = [];
   requests.cutoffs = [];
   scanImpl = async (since) => usage(since ?? null, 60);
+  remotesImpl = async () => ({ "/projects/webapp": "acme/webapp" });
 });
 
 it("uses six-month spend for both ratios while preserving all-time project totals", async () => {
@@ -98,4 +100,46 @@ it("sorts and searches workspaces by path without changing the summary", async (
   await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
   expect(search).toHaveFocus();
   expect(rows.getAllByRole("button")).toHaveLength(2);
+});
+
+it("does not guess a repository for an unread remote, and asks again until it is known", async () => {
+  vi.useFakeTimers();
+  try {
+    const asked: string[][] = [];
+    let answer: string | false = false;
+    remotesImpl = async (paths) => {
+      asked.push(paths);
+      return Object.fromEntries(paths.map((path) => [path, path === "/sandbox/api" ? null : answer]));
+    };
+    const snapshot = usage(now - 90 * 86_400_000);
+    const other = { ...project, name: "api", path: "/sandbox/api" };
+    const view = render(<ProjectsPage snapshot={{ ...snapshot, projects: [project, other] }} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    // The folder is called webapp, like acme/webapp, but nobody has read its remote.
+    expect(screen.getByText("Git remote not read")).toBeInTheDocument();
+    expect(screen.getByText("No repo matched")).toBeInTheDocument();
+
+    // Asks only about the unread folder, less and less often: after 1, 3, 7, 15, 31, 63, 123 s...
+    await act(() => vi.advanceTimersByTimeAsync(600_000));
+    expect(asked[1]).toEqual(["/projects/webapp"]);
+    expect(asked.length).toBeLessThan(18);
+
+    answer = "acme/webapp";
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(screen.queryByText("Git remote not read")).not.toBeInTheDocument();
+    expect(screen.getByTitle("acme/webapp · matched by git remote")).toBeInTheDocument();
+    const finished = asked.length;
+    await act(() => vi.advanceTimersByTimeAsync(600_000));
+    expect(asked).toHaveLength(finished);
+
+    answer = false;
+    view.rerender(<ProjectsPage snapshot={{ ...snapshot, projects: [project] }} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    view.unmount();
+    const closed = asked.length;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(asked).toHaveLength(closed);
+  } finally {
+    vi.useRealTimers();
+  }
 });

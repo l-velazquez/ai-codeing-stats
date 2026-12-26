@@ -46,7 +46,7 @@ const DEMO_REMOTES: Record<string, string> = {
   "/Users/example/Projects/typeset": "typeset/engine",
 };
 
-export async function fetchGithubRemotes(paths: string[]): Promise<Record<string, string | null>> {
+export async function fetchGithubRemotes(paths: string[]): Promise<Record<string, string | null | false>> {
   requireBridge();
   if (window.azulCode) return window.azulCode.githubRemotes(paths);
   return Object.fromEntries(paths.map((path) => [path, DEMO_REMOTES[path] ?? null]));

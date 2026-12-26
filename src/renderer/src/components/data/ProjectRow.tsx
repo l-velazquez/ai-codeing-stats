@@ -5,11 +5,12 @@ import { openPath } from "@renderer/lib/bridge";
 import type { ProjectStat } from "@shared/types";
 import type { ProjectRepoMatch, RepoActivity } from "@shared/projectRepos";
 
-/** Undefined hides the column (Overview); null means no repository matched. */
-export type ProjectGithub = { match: ProjectRepoMatch; activity: RepoActivity; cost: number } | null | "loading";
+/** Undefined hides the column (Overview); null means no repository matched; "unread" means git has not answered. */
+export type ProjectGithub = { match: ProjectRepoMatch; activity: RepoActivity; cost: number } | null | "loading" | "unread";
 
 function GithubCell({ github }: { github: ProjectGithub }) {
   if (github === "loading") return <div className="numeric-cell project-commits"><strong>…</strong><span>Reading GitHub</span></div>;
+  if (github === "unread") return <div className="numeric-cell project-commits is-unmatched" title="Git has not answered for this folder, which may be on a slow or disconnected volume. azul-code keeps trying."><strong>…</strong><span>Git remote not read</span></div>;
   if (!github) return <div className="numeric-cell project-commits is-unmatched" title="No GitHub repository matched this workspace's git remote or folder name"><strong>—</strong><span>No repo matched</span></div>;
   const { match, activity, cost } = github;
   const perCommit = activity.commits > 0 ? `${money(cost / activity.commits)} / commit` : activity.pullRequests > 0 ? `${activity.pullRequests} PR, no commits` : "No commits";

@@ -34,7 +34,7 @@ Select a row to inspect token types, cache hit rate, cache savings, and cost per
 
 Search by workspace name or path, then sort by **Highest spend**, **Recently active**, or **Most sessions**. The summary at the top covers all projects in the selected range. Click a workspace to open its folder on your Mac. Identical folder names at different paths stay separate. Missing workspace metadata appears as **Unassigned**.
 
-When GitHub is connected, each row shows commits and AI cost per commit for the matching repository. The app tries the workspace’s Git remote first, then its folder name. Cost per commit uses spending and commits from the same period. On **All**, that period covers the current calendar month and the five before it. The project’s spending and token totals still cover the full selected range.
+When GitHub is connected, each row shows commits and AI cost per commit for the matching repository. The app tries the workspace’s Git remote first, then its folder name. **Git remote not read** means Git has not answered for that folder yet; the app keeps trying while the page is open. Cost per commit uses spending and commits from the same period. On **All**, that period covers the current calendar month and the five before it. The project’s spending and token totals still cover the full selected range.
 
 ## Sessions
 
