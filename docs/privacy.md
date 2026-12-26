@@ -14,15 +14,25 @@ azul-code opens local agent transcript files and the OpenCode database to extrac
 | --- | --- |
 | `~/Library/Application Support/azul-code/settings.json` | Desktop preferences and window bounds |
 | `~/Library/Application Support/azul-code/pricing.json` | Model prices from models.dev and when each was first seen; absent while live pricing is off |
+| `~/Library/Application Support/azul-code/github-commits.json` | Your GitHub login and, for months viewed recently, repository names (including private ones), IDs, default branches, and push times, and commit subjects, hashes, times, and links; see [below](#stored-github-commits) |
 | `~/.claude/settings.json` | Updated only when connecting Claude allowance capture |
 | `~/.claude/azul-code/azul-code-statusline.sh` | Installed allowance wrapper |
 | `~/.claude/azul-code/previous-statusline-command` | Previous status-line command, when one exists |
 | `~/.claude/azul-code/rate-limits.json` | Last extracted allowance object |
 | `~/.claude/azul-code/statusline-input.*` and `rate-limits.json.*` | Temporary wrapper input/output candidates |
 
-Electron may also create normal runtime storage within its user-data directory. Browser previews use localStorage for demo preferences. Usage snapshots and GitHub month results are held in memory rather than an app-managed historical database.
+Electron may also create normal runtime storage within its user-data directory. Browser previews use localStorage for demo preferences. Usage snapshots and pull requests are held in memory only. GitHub commits are also stored on disk, as described next.
 
 Settings writes use a temporary file and rename with mode `0600`. Failed preference writes are best-effort: the current session may reflect a change that did not persist.
+
+### Stored GitHub commits
+
+Without a stored copy, every launch asks GitHub again for the commits of every repository pushed that month. `github-commits.json` keeps the last answers, so later launches only ask about repositories that changed. **It can name private repositories and contain the first line of your commit messages in them.** The file is not encrypted; it has mode `0600`, so other macOS accounts cannot read it, but programs running as you and your backups can.
+
+- It never contains your token, anything derived from it, commit bodies, code, author names or email addresses, or pull requests.
+- It holds one GitHub account. The first read as another account replaces it, and what it held for the old account is never used.
+- A repository that GitHub no longer lists for you is removed the next time that month is read. Answers older than seven days are not used, and are removed the next time the file is written. The file stays below 8 MB; the months unused for longest are removed first.
+- When azul-code finds no GitHub sign-in, it deletes the file. An expired or revoked token that `gh` still has does not count as signed out: nothing is shown, but the file stays. If you sign out and do not open azul-code again, delete the file yourself.
 
 ## Claude connection behavior
 
@@ -45,6 +55,8 @@ Opening setup guides or GitHub links uses your external browser. Copying a contr
 ## Reset or remove app-owned data
 
 Quit azul-code before changing its files. To reset desktop preferences, move `~/Library/Application Support/azul-code/settings.json` aside, then relaunch. Keep a backup if you want to restore appearance or window settings.
+
+`github-commits.json` in the same folder can be deleted at any time while azul-code is closed. It is created again when GitHub is next read; to stop that, sign out with `gh auth logout` and do not launch azul-code with a token.
 
 To disconnect Claude manually, first back up `~/.claude/settings.json`. If its status-line command still points to the azul-code wrapper, restore the command from `previous-statusline-command`; if no prior command existed, remove the azul-code `statusLine` configuration. Preserve unrelated settings and any later user changes. Only after disconnecting the command should you remove `~/.claude/azul-code/`. There is currently no in-app disconnect action.
 

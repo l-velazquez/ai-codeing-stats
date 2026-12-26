@@ -5,7 +5,7 @@ import { app, BrowserWindow, ipcMain, nativeTheme, powerMonitor, shell } from "e
 import icon from "../../resources/icon.png?asset";
 import type { RangeKey } from "../shared/types";
 import { resolveTheme, themeBackground, type Settings } from "../shared/settings";
-import { fetchGithubMonth } from "./github";
+import { fetchGithubMonth, setGithubStorePath } from "./github";
 import { githubRemotes } from "./gitRemotes";
 import { installClaudeStatusLine } from "./claudeStatusLine";
 import { cachedStats, markPricingChanged, refreshStats, statsRevision } from "./scanner";
@@ -220,6 +220,8 @@ app.whenReady().then(() => {
     broadcast("azul-code:settings-changed", next);
     return next;
   });
+
+  setGithubStorePath(join(app.getPath("userData"), "github-commits.json"));
 
   pricing = new PricingUpdater({
     path: join(app.getPath("userData"), "pricing.json"),

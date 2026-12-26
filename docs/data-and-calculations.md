@@ -80,6 +80,8 @@ The implementation in [`github.ts`](../src/main/github.ts) reads the authenticat
 
 These rules can differ from GitHub's profile graph, include incomplete results for very large accounts, and depend on the credential's access. Month results are cached in memory for ten minutes, or for less when a temporary failure left gaps; Refresh bypasses that cache. The cache is keyed by month, so refresh or restart after changing accounts.
 
+Commits are also [stored on disk](privacy.md#stored-github-commits) and reused until the repository is pushed, its default branch changes, or seven days pass. If you link another email address to your GitHub account, press Refresh on each month you want corrected at once; otherwise older commits from that address can take up to seven days to appear.
+
 ### Contributions insights
 
 - **Streak** counts consecutive active days inside the month on screen. An empty today does not end the current streak, because the day is not over; days after today are ignored.
