@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { createReadStream } from "node:fs";
 import { access, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -23,6 +22,7 @@ import type {
   UsageRecord,
 } from "../shared/types";
 import { readClaudeSubscription } from "./claudeSubscription";
+import { createMarkedLineReader } from "./transcriptReader";
 import { createCodexState, parseClaudeLine, parseCodexLine, type CodexState } from "./transcripts";
 
 const execFileAsync = promisify(execFile);
@@ -122,38 +122,6 @@ async function listFiles(root: string, extension: string): Promise<string[]> {
   return files.sort();
 }
 
-const NEWLINE = 0x0a;
-const RETURN = 0x0d;
-
-/**
- * Streams complete lines starting at a byte offset and returns the offset just
- * past the last newline. Stopping on a line boundary is what makes resuming
- * safe: a transcript caught mid-write leaves its half-written final line for the
- * next pass instead of feeding a truncated line to the parser and losing it.
- */
-async function readLinesFrom(
-  path: string,
-  start: number,
-  onLine: (line: string) => void,
-): Promise<number> {
-  let read = 0;
-  let carry: Buffer | null = null;
-  const stream = createReadStream(path, { start });
-  for await (const chunk of stream as AsyncIterable<Buffer>) {
-    read += chunk.length;
-    const buffer: Buffer = carry === null ? chunk : Buffer.concat([carry, chunk]);
-    let offset = 0;
-    for (let index = buffer.indexOf(NEWLINE, offset); index !== -1; index = buffer.indexOf(NEWLINE, offset)) {
-      const end = index > offset && buffer[index - 1] === RETURN ? index - 1 : index;
-      onLine(buffer.toString("utf8", offset, end));
-      offset = index + 1;
-    }
-    // Hold the trailing partial line -- it may also hold half a multi-byte character.
-    carry = offset < buffer.length ? buffer.subarray(offset) : null;
-  }
-  return start + read - (carry?.length ?? 0);
-}
-
 interface TranscriptFile<C> {
   /** Byte offset of the end of the last complete line read from this file. */
   readonly offset: number;
@@ -177,16 +145,20 @@ interface TranscriptFile<C> {
  * `context` carries whatever a provider must remember between lines of one file
  * (Codex spreads a session's model and workspace across earlier lines), so a
  * resumed read picks up exactly where the previous one stopped.
+ *
+ * `parse` only sees lines that contain at least one of `markers`.
  */
 async function readChangedFiles<C>(
   root: string,
   cache: Map<string, TranscriptFile<C>>,
+  markers: readonly string[],
   fresh: () => C,
   resume: (context: C) => C,
   parse: (line: string, context: C, emit: (record: UsageRecord) => void) => void,
 ): Promise<{ files: string[]; changed: boolean }> {
   const files = await listFiles(root, ".jsonl");
   const present = new Set(files);
+  const readMarkedLines = createMarkedLineReader(markers);
   let changed = false;
 
   for (const path of cache.keys()) {
@@ -217,7 +189,7 @@ async function readChangedFiles<C>(
     const emit = (record: UsageRecord) => { records.push(record); };
     let offset: number;
     try {
-      offset = await readLinesFrom(path, previous?.offset ?? 0, (line) => parse(line, context, emit));
+      offset = await readMarkedLines(path, previous?.offset ?? 0, (line) => parse(line, context, emit));
     } catch {
       // A live rollout can rotate while it is being read; keep the rest of the scan.
       continue;
@@ -284,16 +256,10 @@ async function scanCodex(root: string): Promise<ScanResult & { changed: boolean 
   const { files, changed } = await readChangedFiles<CodexContext>(
     root,
     codexFiles,
+    ['"token_count"', '"turn_context"', '"session_meta"'],
     () => ({ state: createCodexState(), subscription: null }),
     (context) => ({ state: { ...context.state }, subscription: context.subscription }),
     (line, context, emit) => {
-      if (
-        !line.includes('"token_count"') &&
-        !line.includes('"turn_context"') &&
-        !line.includes('"session_meta"')
-      ) {
-        return;
-      }
       if (line.includes('"rate_limits"')) {
         context.subscription = newerSubscription(context.subscription, parseCodexSubscription(line));
       }
@@ -307,7 +273,8 @@ async function scanCodex(root: string): Promise<ScanResult & { changed: boolean 
   for (const path of files) {
     const entry = codexFiles.get(path);
     if (entry === undefined) continue;
-    records.push(...entry.records);
+    // Not push(...entry.records): spreading a very long session overflows the stack.
+    for (const record of entry.records) records.push(record);
     subscription = newerSubscription(subscription ?? null, entry.context.subscription) ?? undefined;
   }
 
@@ -349,10 +316,10 @@ async function scanClaude(root: string): Promise<ScanResult & { changed: boolean
   const { files, changed } = await readChangedFiles<null>(
     root,
     claudeFiles,
+    ['"usage"'],
     () => null,
     () => null,
     (line, _context, emit) => {
-      if (!line.includes('"usage"')) return;
       const record = parseClaudeLine(line);
       if (record !== null) emit(record);
     },
