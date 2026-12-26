@@ -27,9 +27,13 @@ export function useSnapshot(range: RangeKey): SnapshotState {
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const requestId = useRef(0);
+  /** Main has announced new usage or a failed scan since the last load began, or that load failed. */
+  const stale = useRef(false);
 
   const load = useCallback(async (target: RangeKey, refresh = false) => {
     const id = ++requestId.current;
+    // Cleared at the start, so an update that lands during the load still counts.
+    stale.current = false;
     setRefreshing(true);
     setError(null);
     try {
@@ -39,6 +43,7 @@ export function useSnapshot(range: RangeKey): SnapshotState {
       setStatus("ready");
     } catch (reason) {
       if (id !== requestId.current) return;
+      stale.current = true;
       setError(reason instanceof Error ? reason.message : "The local scan could not finish.");
       // Keep a previous snapshot on screen if we have one; only a first-load
       // failure leaves the page with nothing to render.
@@ -49,12 +54,35 @@ export function useSnapshot(range: RangeKey): SnapshotState {
   }, []);
 
   useEffect(() => {
+    // Not held back when hidden: the window is created hidden and shown once ready.
     void load(range);
-    const unsubscribe = window.azulCode?.onStatsChanged?.(() => { void load(range); });
-    const unsubscribeState = window.azulCode?.menuBar?.onChange((state) => {
-      if (state.error) setError(state.error);
+    // Updates arrive every few seconds while an agent works. Nobody can see a
+    // hidden, minimised, or fully covered window, so it only notes that it fell
+    // behind and catches up as soon as it is visible.
+    const catchUp = () => {
+      if (stale.current && document.visibilityState !== "hidden") void load(range);
+    };
+    const unsubscribe = window.azulCode?.onStatsChanged?.(() => {
+      stale.current = true;
+      catchUp();
     });
-    return () => { unsubscribe?.(); unsubscribeState?.(); requestId.current += 1; };
+    document.addEventListener("visibilitychange", catchUp);
+    const unsubscribeState = window.azulCode?.menuBar?.onChange((state) => {
+      if (state.error) {
+        stale.current = true;
+        setError(state.error);
+      } else if (!state.refreshing) {
+        // The scan after a failure announces no update if usage has not moved
+        // again, which would leave the error, or an update missed because of it.
+        catchUp();
+      }
+    });
+    return () => {
+      unsubscribe?.();
+      unsubscribeState?.();
+      document.removeEventListener("visibilitychange", catchUp);
+      requestId.current += 1;
+    };
   }, [load, range]);
 
   const reload = useCallback(() => void load(range, true), [load, range]);
