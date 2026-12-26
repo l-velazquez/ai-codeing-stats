@@ -19,7 +19,7 @@
 | Menu bar is absent | Enable it in Settings on macOS; it is not a native browser-preview feature |
 | App keeps running after closing window | Expected macOS behavior; use Quit azul-code to exit |
 | Preferences reset on relaunch | Check access to the azul-code settings directory; corrupt/unreadable preferences fall back to defaults |
-| GitHub asks for setup | Run `gh auth login` or launch with a token environment; refresh Contributions afterward |
+| GitHub asks for setup | Run `gh auth login` or launch with a token environment; refresh Contributions afterward, or wait a minute for the next automatic check |
 | GitHub rejects credentials | Refresh CLI authentication; verify the app inherited any intended environment token |
 | GitHub reports rate limiting | Wait before retrying; repeated forced refreshes bypass the ten-minute cache |
 | GitHub did not answer or could not be reached | Check the connection, then refresh Contributions; automatic updates try again after a minute |

@@ -277,3 +277,62 @@ describe("incomplete months", () => {
     expect(total()).toBe(settled);
   });
 });
+
+describe("without a sign-in", () => {
+  let spawns: string[];
+  let token: string;
+
+  beforeEach(async () => {
+    spawns = [];
+    token = "";
+    // Replaces every `gh` lookup, so a real sign-in on this machine is never read.
+    vi.doMock("node:child_process", () => ({
+      execFile: (file: string, args: string[], _options: unknown, done: (error: Error | null, result?: { stdout: string }) => void) => {
+        spawns.push([file, ...args].join(" "));
+        if (file !== "gh") return done(new Error("ENOENT"));
+        if (args[0] === "auth" && !token) return done(new Error("not logged in"));
+        done(null, { stdout: args[0] === "auth" ? token : "gh version 2" });
+      },
+    }));
+    vi.stubEnv("GITHUB_TOKEN", "");
+    vi.stubEnv("GH_TOKEN", "");
+    vi.resetModules();
+    ({ fetchGithubMonth } = await import("./github"));
+  });
+
+  afterEach(() => vi.doUnmock("node:child_process"));
+
+  it("runs gh once a minute, not once per call", async () => {
+    expect((await fetchGithubMonth(MONTH)).setup?.reason).toBe("needs-auth");
+    const perCheck = spawns.length;
+    expect(spawns).toEqual(expect.arrayContaining(["gh --version", "gh auth token"]));
+    for (let scan = 0; scan < 10; scan += 1) {
+      expect((await fetchGithubMonth(MONTH)).setup?.reason).toBe("needs-auth");
+      expect((await fetchGithubMonth(OTHER_MONTH)).month).toBe(OTHER_MONTH);
+    }
+    expect(spawns).toHaveLength(perCheck);
+
+    clock += 60_000;
+    await fetchGithubMonth(MONTH);
+    expect(spawns).toHaveLength(2 * perCheck);
+  });
+
+  it("checks again at once on refresh, and then for every month", async () => {
+    await fetchGithubMonth(MONTH);
+    await fetchGithubMonth(OTHER_MONTH);
+    const before = spawns.length;
+    expect((await fetchGithubMonth(MONTH, true)).state).toBe("setup");
+    expect(spawns.length).toBe(2 * before);
+
+    token = "synthetic-token";
+    expect((await fetchGithubMonth(MONTH, true)).state).toBe("ok");
+    expect((await fetchGithubMonth(OTHER_MONTH)).state).toBe("ok");
+  });
+
+  it("notices a sign-in within a minute without a refresh", async () => {
+    await fetchGithubMonth(MONTH);
+    token = "synthetic-token";
+    clock += 60_000;
+    expect((await fetchGithubMonth(MONTH)).state).toBe("ok");
+  });
+});

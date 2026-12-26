@@ -58,7 +58,7 @@ GitHub uses a separate ten-minute in-memory month cache and renderer month curso
 
 Automatic callers of the same month share one fetch. A refresh always returns data requested after the press: it cancels and replaces an automatic fetch, or queues one follow-up behind another refresh, and further presses share that follow-up. Each request, body included, times out after ten seconds. Six temporary failures in a row (network, timeout, rate limit, 5xx, or rejected sign-in), or thirty timeouts in total, end the whole fetch.
 
-A failed fetch is remembered for one minute, so scans do not repeat it; Refresh ignores that. A month with temporary gaps is kept for one minute, then two, four, and eight, up to the normal ten while it stays incomplete. Repositories GitHub refuses to read, such as empty ones, do not shorten the cache. If no repository could be read for a temporary reason, the fetch fails instead of reporting zero commits.
+A failed fetch, or a missing `gh` sign-in, is remembered for one minute, so scans do not repeat it; Refresh ignores that. A month with temporary gaps is kept for one minute, then two, four, and eight, up to the normal ten while it stays incomplete. Repositories GitHub refuses to read, such as empty ones, do not shorten the cache. If no repository could be read for a temporary reason, the fetch fails instead of reporting zero commits.
 
 ## Bridge contract
 

@@ -10,7 +10,7 @@ const API_ROOT = "https://api.github.com";
 const MAX_REPOS = 500;
 const REPO_CONCURRENCY = 6;
 const CACHE_TTL = 10 * 60_000;
-/** How long a failed or incomplete month is kept before it is read again. */
+/** How long a failed or incomplete month, or a missing sign-in, is kept before it is checked again. */
 const RETRY_TTL = 60_000;
 /** Per request, body included. GitHub itself gives up on a request after ten seconds. */
 const REQUEST_TIMEOUT = 10_000;
@@ -395,8 +395,19 @@ interface LoadedMonth {
   readonly incomplete: boolean;
 }
 
-async function loadMonth(month: string, abort: AbortController): Promise<LoadedMonth> {
+/**
+ * The last check that found no sign-in. Checking runs `gh` several times, which
+ * every scan would otherwise repeat. It is not kept per month: once a refresh
+ * finds a sign-in, every month must see it.
+ */
+let signedOut: { cliInstalled: boolean; at: number } | null = null;
+
+async function loadMonth(month: string, { abort, manual }: Flight): Promise<LoadedMonth> {
+  if (!manual && signedOut && Date.now() - signedOut.at < RETRY_TTL) {
+    return { snapshot: setupSnapshot(month, signedOut.cliInstalled), incomplete: false };
+  }
   const credentials = await resolveCredentials();
+  signedOut = credentials.token ? null : { cliInstalled: credentials.cliInstalled, at: Date.now() };
   if (!credentials.token) return { snapshot: setupSnapshot(month, credentials.cliInstalled), incomplete: false };
   const session: Session = { token: credentials.token, abort, failuresInARow: 0, timeouts: 0 };
 
@@ -469,7 +480,7 @@ const inFlight = new Map<string, Flight>();
 
 function remember(month: string, { snapshot, incomplete }: LoadedMonth, manual: boolean): void {
   failures.delete(month);
-  // Finishing setup must show at once, so that answer is never kept.
+  // `signedOut` covers setup for all months; see loadMonth.
   if (snapshot.state !== "ok") return;
   // Reading an incomplete month again costs a request per repository. The wait
   // doubles each time, up to the normal lifetime, so one repository that keeps
@@ -482,7 +493,7 @@ function remember(month: string, { snapshot, incomplete }: LoadedMonth, manual: 
 
 async function runFlight(month: string, flight: Flight): Promise<GitHubMonthSnapshot> {
   try {
-    const loaded = await loadMonth(month, flight.abort);
+    const loaded = await loadMonth(month, flight);
     if (!flight.replacedBy) {
       remember(month, loaded, flight.manual);
       return loaded.snapshot;
