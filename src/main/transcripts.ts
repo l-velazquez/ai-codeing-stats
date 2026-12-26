@@ -1,6 +1,9 @@
 import type { TokenTotals, UsageRecord } from "../shared/types";
 import { totalTokens } from "../shared/tokenMath";
 
+// Parsed results are kept between launches: any change to what a line turns into
+// needs a bump of TRANSCRIPT_CACHE_VERSION in transcriptCache.ts.
+
 function positiveInt(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
 }

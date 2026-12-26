@@ -26,6 +26,7 @@ flowchart LR
 | `src/main/index.ts` | App lifecycle, IPC handlers, dashboard window, shared service wiring |
 | `src/main/transcripts.ts` | Codex and Claude line parsing and normalized usage records |
 | `src/main/scanner.ts` | Source discovery, OpenCode query, allowance reads, aggregation, record cache |
+| `src/main/transcriptCache.ts` | File format, validation, and atomic writes for parsed transcripts kept between launches |
 | `src/main/pricingUpdater.ts` | Live model prices from models.dev: fetch schedule, ETag revalidation, on-disk price history |
 | `src/main/statsService.ts` | Shared refresh scheduling, request coalescing, state/error broadcasts |
 | `src/main/menuBar.ts` | Native tray, panel placement/window, quick actions, theme updates |
@@ -50,7 +51,21 @@ A `SourceWatcher` watches the directories every source writes to -- both transcr
 
 The service schedules its next scan after completion, within its poll interval or at the next local midnight. That interval is five seconds when nothing is watched and fifteen when the watcher is running, because the poll is then only a safety net: a missed event, a provider installed after launch, and the midnight rollover. Suspend stops the timer; resume starts it again. Closing the dashboard does not stop the service on macOS. The scanner also has a two-second cache for direct callers, but service refresh explicitly invalidates it.
 
-Scans are incremental. The scanner keeps per-file parse results keyed by file identity, size, and mtime; an unchanged transcript is reused, and a transcript that only grew is read from the byte offset of its last complete line, so a half-written line is deferred rather than lost. Same-size edits, truncations, and atomic replacements are parsed from the beginning. A pass that finds nothing new costs one `stat` per transcript instead of a re-parse of every byte, which is what allows the short interval. `statsRevision()` tracks usage, source status, and allowance changes. Background ticks publish a fresh scan time to the menu bar without a spinner; renderers re-aggregate when the revision differs from the last published revision or the local date changes. This also catches prices changed before a scan started and provider directories removed between scans. `resetStatsCache()` forgets every file and exists for tests.
+Scans are incremental. The scanner keeps per-file parse results keyed by file identity, size, and mtime; an unchanged transcript is reused, and a transcript that only grew is read from the byte offset of its last complete line, so a half-written line is deferred rather than lost. Before resuming, a SHA-256 of the 4 KB before that offset must match, because a file rewritten in place can keep its identity and still end up larger. Same-size edits, truncations, rewrites, and atomic replacements are parsed from the beginning. A pass that finds nothing new costs one `stat` per transcript instead of a re-parse of every byte, which is what allows the short interval. `statsRevision()` tracks usage, source status, and allowance changes. Background ticks publish a fresh scan time to the menu bar without a spinner; renderers re-aggregate when the revision differs from the last published revision or the local date changes. This also catches prices changed before a scan started and provider directories removed between scans. `resetStatsCache()` forgets every file and exists for tests.
+
+### Parsed transcripts between launches
+
+The per-file results are also saved to `transcripts.cache` in the user-data directory and loaded before the first scan, so a launch re-reads only what changed while the app was closed. `index.ts` passes the path to the scanner; without one, as in tests, nothing is loaded or written. The file is only a shortcut, and any doubt means parsing again:
+
+- **The whole file** is ignored when its header does not carry the current `TRANSCRIPT_CACHE_VERSION` or its SHA-256 does not match, which covers truncated, damaged, foreign, older, and newer files.
+- **One provider** is ignored when any of its fields has an unexpected type or value. It is restored completely or not at all.
+- **One transcript** is parsed again unless its inode, size, mtime, and ctime all match, or it grew and the bytes before the resume offset match. The device number may differ if those bytes match: macOS numbers volumes in the order they attach, so it can change with a restart.
+
+Records are saved per file before duplicates across files are removed, together with what the Codex parser remembers between lines. Costs calculated from prices are never saved, so new prices apply to old usage.
+
+**Raise `TRANSCRIPT_CACHE_VERSION` with any change to what the parsers produce.** Unchanged transcripts are not parsed again, so without a new version the old results stay. A fingerprint test over fixed transcripts fails when a change it covers has no new version; extend its fixture when a parser learns something new.
+
+The file is written about three seconds after a first scan that had to parse everything, at most every ten minutes after that when something changed, and on quit. Encoding runs on the main process, so it is never done on every tick. Writes go to a temporary file that is renamed into place; a crash or a failed write leaves the previous file, and the next launch reads the difference. Only the instance that holds the single-instance lock sets the path.
 
 On failure, the service retains its previous menu bar summary and exposes an error. Renderer snapshot loading retains an existing dashboard on refresh failure and uses a retry state when the first load fails. Request IDs prevent older responses replacing a newer range/month selection.
 
