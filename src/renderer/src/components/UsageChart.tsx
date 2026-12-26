@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DailyPoint, Provider } from "@shared/types";
 import { PROVIDERS, compact, money, shortDate } from "@renderer/format";
 
@@ -22,8 +22,47 @@ function niceCeiling(peak: number): number {
   return 10 * magnitude;
 }
 
+interface BarLayout {
+  slot: number;
+  barWidth: number;
+  ceiling: number;
+  highlight: Provider | null;
+}
+
+function DayBar({ item, position, slot, barWidth, ceiling, highlight }: BarLayout & { item: DailyPoint; position: number }) {
+  let y = TOP + PLOT;
+  return (
+    <g>
+      {STACK.map((provider) => {
+        const value = item.byProvider[provider];
+        if (!value) return null;
+        const height = value / ceiling * PLOT;
+        y -= height;
+        return (
+          <rect
+            key={provider}
+            className={`series series--${provider}`}
+            opacity={highlight && highlight !== provider ? 0.18 : 1}
+            x={slot * (position + 0.5) - barWidth / 2}
+            y={y}
+            width={barWidth}
+            height={height}
+            rx={Math.min(2, barWidth / 4)}
+          />
+        );
+      })}
+    </g>
+  );
+}
+
+/** Memoized so moving the hover does not re-render years of bars. */
+const Bars = memo(function Bars({ data, ...layout }: BarLayout & { data: DailyPoint[] }) {
+  return data.map((item, i) => <DayBar key={item.date} item={item} position={i} {...layout} />);
+});
+
 export function UsageChart({ data, highlight }: { data: DailyPoint[]; highlight: Provider | null }) {
   const container = useRef<HTMLDivElement>(null);
+  const bars = useRef<SVGGElement>(null);
   const [hover, setHover] = useState<number | null>(null);
   const [width, setWidth] = useState(600);
 
@@ -47,11 +86,20 @@ export function UsageChart({ data, highlight }: { data: DailyPoint[]; highlight:
   );
   const index = Math.min(hover ?? data.length - 1, data.length - 1);
   const day = data[index];
+  const layout: BarLayout = { slot, barWidth, ceiling, highlight };
   const details = STACK.filter((provider) => day?.byProvider[provider] > 0);
   const center = (index + 0.5) * slot;
   // Keep the selected bar visible, including at both edges of the chart.
   const tipLeft = center < width / 2 ? center + barWidth / 2 + 6 : center - barWidth / 2 - 6;
   const summary = details.map((provider) => `${PROVIDERS[provider].label} ${money(day.byProvider[provider])}`).join(", ");
+
+  // The selected day is drawn again above the faded bars. Hide the faded copy, which would show
+  // through translucent highlight segments, without re-rendering the other bars.
+  useLayoutEffect(() => {
+    const faded = hover === null ? null : bars.current?.children[index];
+    faded?.setAttribute("visibility", "hidden");
+    return () => faded?.removeAttribute("visibility");
+  }, [hover, index, data]);
 
   return (
     <div className="usage-chart" ref={container}>
@@ -70,31 +118,9 @@ export function UsageChart({ data, highlight }: { data: DailyPoint[]; highlight:
                 </g>
               );
             })}
-            {data.map((item, i) => {
-              let y = TOP + PLOT;
-              return (
-                <g key={item.date} opacity={hover !== null && index !== i ? 0.55 : 1}>
-                  {STACK.map((provider) => {
-                    const value = item.byProvider[provider];
-                    if (!value) return null;
-                    const height = value / ceiling * PLOT;
-                    y -= height;
-                    return (
-                      <rect
-                        key={provider}
-                        className={`series series--${provider}`}
-                        opacity={highlight && highlight !== provider ? 0.18 : 1}
-                        x={slot * (i + 0.5) - barWidth / 2}
-                        y={y}
-                        width={barWidth}
-                        height={height}
-                        rx={Math.min(2, barWidth / 4)}
-                      />
-                    );
-                  })}
-                </g>
-              );
-            })}
+            {/* One fade for all bars: a fade per day costs the GPU a layer per day. */}
+            <g ref={bars} opacity={hover !== null ? 0.55 : 1}><Bars data={data} {...layout} /></g>
+            {hover !== null && <DayBar item={day} position={index} {...layout} />}
             {ticks.map((tick, i) => (
               <text
                 key={tick}
