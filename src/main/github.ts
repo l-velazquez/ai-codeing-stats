@@ -10,6 +10,20 @@ const API_ROOT = "https://api.github.com";
 const MAX_REPOS = 500;
 const REPO_CONCURRENCY = 6;
 const CACHE_TTL = 10 * 60_000;
+/** How long a failed or incomplete month, or a missing sign-in, is kept before it is checked again. */
+const RETRY_TTL = 60_000;
+/**
+ * A request ends when nothing arrives for this long, before the headers or
+ * between parts of the body. It is not a limit on the whole request: on a slow
+ * link six large pages share the bandwidth, and each may need far longer.
+ */
+const IDLE_TIMEOUT = 10_000;
+/** Ends a response that keeps trickling without ever getting anywhere. */
+const REQUEST_LIMIT = 2 * 60_000;
+/** Failures in a row that end a fetch: every concurrent repository read failed. */
+const MAX_FAILURES_IN_A_ROW = REPO_CONCURRENCY;
+/** Timeouts that end a fetch even when other requests succeed in between. */
+const MAX_TIMEOUTS = 5 * REPO_CONCURRENCY;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
 
@@ -242,30 +256,102 @@ async function resolveCredentials(): Promise<{ token: string | null; cliInstalle
   return { token: null, cliInstalled };
 }
 
-async function ghApi<T>(path: string, token: string): Promise<T> {
-  const response = await fetch(`${API_ROOT}${path}`, {
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${token}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "azul-code-local",
-    },
-  });
-  if (response.ok) return (await response.json()) as T;
-  if (response.status === 401) {
-    throw new Error("GitHub rejected the stored credentials. Run `gh auth login` to refresh them.");
+/**
+ * `temporary` separates what affects every request until it passes (network,
+ * timeout, 5xx, rate limit, expired sign-in) from one repository's own answer,
+ * such as the 409 GitHub gives for an empty one.
+ */
+class GithubError extends Error {
+  constructor(message: string, readonly temporary: boolean) {
+    super(message);
   }
-  if (response.status === 403 || response.status === 429) {
-    throw new Error("GitHub API rate limit reached. Try again in a few minutes.");
-  }
-  throw new Error(`GitHub API request failed (HTTP ${response.status}).`);
 }
 
-async function ghApiPages<T>(path: string, token: string, maxItems = Number.POSITIVE_INFINITY): Promise<T[]> {
+/** One month fetch. Aborting it cancels its open requests and fails later ones at once. */
+interface Session {
+  readonly token: string;
+  readonly abort: AbortController;
+  failuresInARow: number;
+  timeouts: number;
+}
+
+function isRateLimited(response: Response, body: string): boolean {
+  if (response.status === 429) return true;
+  // A 403 is also how GitHub refuses one repository, for example when an
+  // organization requires single sign-on. Only a limit is worth waiting for.
+  return (
+    response.status === 403 &&
+    (response.headers.has("retry-after") ||
+      response.headers.get("x-ratelimit-remaining") === "0" ||
+      /rate limit/i.test(body))
+  );
+}
+
+async function request<T>(path: string, session: Session): Promise<T> {
+  const idle = new AbortController();
+  const timer = setTimeout(() => idle.abort(new DOMException("No data received", "TimeoutError")), IDLE_TIMEOUT);
+  try {
+    const response = await fetch(`${API_ROOT}${path}`, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${session.token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "azul-code-local",
+      },
+      signal: AbortSignal.any([session.abort.signal, idle.signal, AbortSignal.timeout(REQUEST_LIMIT)]),
+    });
+    timer.refresh();
+    const decoder = new TextDecoder();
+    let body = "";
+    for await (const chunk of response.body ?? []) {
+      timer.refresh();
+      body += decoder.decode(chunk, { stream: true });
+    }
+    if (response.ok) return JSON.parse(body) as T;
+    if (response.status === 401) {
+      throw new GithubError("GitHub rejected the stored credentials. Run `gh auth login` to refresh them.", true);
+    }
+    if (isRateLimited(response, body)) {
+      throw new GithubError("GitHub API rate limit reached. Try again in a few minutes.", true);
+    }
+    throw new GithubError(`GitHub API request failed (HTTP ${response.status}).`, response.status >= 500);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function ghApi<T>(path: string, session: Session): Promise<T> {
+  const { signal } = session.abort;
+  try {
+    const result = await request<T>(path, session);
+    session.failuresInARow = 0;
+    return result;
+  } catch (reason) {
+    if (signal.aborted) throw signal.reason;
+    const timedOut = reason instanceof Error && reason.name === "TimeoutError";
+    const error =
+      reason instanceof GithubError
+        ? reason
+        : new GithubError(
+            timedOut
+              ? "GitHub stopped answering. Check your connection and try again."
+              : "GitHub could not be reached. Check your connection and try again.",
+            true,
+          );
+    session.failuresInARow = error.temporary ? session.failuresInARow + 1 : 0;
+    if (timedOut) session.timeouts += 1;
+    // Hundreds of repositories, each waiting out its own timeout, would take
+    // many minutes to report what the first few already showed.
+    if (session.failuresInARow >= MAX_FAILURES_IN_A_ROW || session.timeouts >= MAX_TIMEOUTS) session.abort.abort(error);
+    throw error;
+  }
+}
+
+async function ghApiPages<T>(path: string, session: Session, maxItems = Number.POSITIVE_INFINITY): Promise<T[]> {
   const items: T[] = [];
   for (let page = 1; page <= MAX_PAGES && items.length < maxItems; page += 1) {
     const separator = path.includes("?") ? "&" : "?";
-    const batch = await ghApi<T[]>(`${path}${separator}per_page=${PAGE_SIZE}&page=${page}`, token);
+    const batch = await ghApi<T[]>(`${path}${separator}per_page=${PAGE_SIZE}&page=${page}`, session);
     items.push(...batch.slice(0, maxItems - items.length));
     if (batch.length < PAGE_SIZE) break;
   }
@@ -285,13 +371,13 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, worker: (item:
   return results;
 }
 
-async function listCandidateRepos(token: string, monthStartMs: number): Promise<string[]> {
+async function listCandidateRepos(session: Session, monthStartMs: number): Promise<string[]> {
   const affiliation = encodeURIComponent("owner,collaborator,organization_member");
   const seen = new Set<string>();
   const candidates: string[] = [];
   const repos = await ghApiPages<RestRepo>(
     `/user/repos?sort=pushed&direction=desc&visibility=all&affiliation=${affiliation}`,
-    token,
+    session,
     MAX_REPOS,
   );
   for (const repo of repos) {
@@ -302,14 +388,14 @@ async function listCandidateRepos(token: string, monthStartMs: number): Promise<
   return candidates.slice(0, MAX_REPOS);
 }
 
-async function fetchPullRequests(token: string, login: string, start: number, end: number): Promise<FetchedPullRequest[]> {
+async function fetchPullRequests(session: Session, login: string, start: number, end: number): Promise<FetchedPullRequest[]> {
   const range = `${localDayKey(start)}..${localDayKey(end - 1)}`;
   const query = `type:pr author:${login} created:${range}`;
   const items: SearchIssue[] = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
     const result = await ghApi<{ items: SearchIssue[] }>(
       `/search/issues?q=${encodeURIComponent(query)}&sort=created&order=asc&per_page=${PAGE_SIZE}&page=${page}`,
-      token,
+      session,
     );
     items.push(...result.items);
     if (result.items.length < PAGE_SIZE) break;
@@ -324,22 +410,37 @@ async function fetchPullRequests(token: string, login: string, start: number, en
   }));
 }
 
-const cache = new Map<string, { snapshot: GitHubMonthSnapshot; at: number }>();
+interface LoadedMonth {
+  readonly snapshot: GitHubMonthSnapshot;
+  /** Something is missing that a later read may well find. */
+  readonly incomplete: boolean;
+}
 
-export async function fetchGithubMonth(month: string, refresh = false): Promise<GitHubMonthSnapshot> {
-  monthBounds(month);
-  const cached = cache.get(month);
-  if (!refresh && cached && Date.now() - cached.at < CACHE_TTL) return cached.snapshot;
+/**
+ * The last check that found no sign-in. Checking runs `gh` several times, which
+ * every scan would otherwise repeat. It is not kept per month: once a refresh
+ * finds a sign-in, every month must see it.
+ */
+let signedOut: { cliInstalled: boolean; at: number } | null = null;
 
+async function loadMonth(month: string, { abort, manual }: Flight): Promise<LoadedMonth> {
+  if (!manual && signedOut && Date.now() - signedOut.at < RETRY_TTL) {
+    return { snapshot: setupSnapshot(month, signedOut.cliInstalled), incomplete: false };
+  }
   const credentials = await resolveCredentials();
-  if (!credentials.token) return setupSnapshot(month, credentials.cliInstalled);
-  const token = credentials.token;
+  signedOut = credentials.token ? null : { cliInstalled: credentials.cliInstalled, at: Date.now() };
+  if (!credentials.token) return { snapshot: setupSnapshot(month, credentials.cliInstalled), incomplete: false };
+  const session: Session = { token: credentials.token, abort, failuresInARow: 0, timeouts: 0 };
 
   const { start, end } = monthBounds(month);
-  const user = await ghApi<{ login: string }>("/user", token);
+  const user = await ghApi<{ login: string }>("/user", session);
 
-  const repos = await listCandidateRepos(token, start);
+  const repos = await listCandidateRepos(session, start);
   let failedRepos = 0;
+  let temporaryFailure: GithubError | null = null;
+  const noteFailure = (error: unknown) => {
+    if (error instanceof GithubError && error.temporary) temporaryFailure = error;
+  };
   const commits = (
     await mapLimit(repos, REPO_CONCURRENCY, async (repo) => {
       try {
@@ -347,7 +448,7 @@ export async function fetchGithubMonth(month: string, refresh = false): Promise<
           `/repos/${repo}/commits?author=${encodeURIComponent(user.login)}` +
             `&since=${encodeURIComponent(isoWithLocalOffset(start))}` +
             `&until=${encodeURIComponent(isoWithLocalOffset(end))}`,
-          token,
+          session,
         );
         return items.map((item) => ({
           repo,
@@ -356,25 +457,119 @@ export async function fetchGithubMonth(month: string, refresh = false): Promise<
           at: new Date(item.commit.author?.date ?? item.commit.committer?.date ?? 0).getTime(),
           url: item.html_url,
         }));
-      } catch {
+      } catch (error) {
         failedRepos += 1;
+        noteFailure(error);
         return [];
       }
     })
   ).flat();
+  // Nothing was read and the cause is passing: "0 commits" would be a guess.
+  if (temporaryFailure && failedRepos === repos.length) throw temporaryFailure;
 
   let pullRequests: FetchedPullRequest[] = [];
   let pullRequestsFailed = false;
   try {
-    pullRequests = await fetchPullRequests(token, user.login, start, end);
-  } catch {
+    pullRequests = await fetchPullRequests(session, user.login, start, end);
+  } catch (error) {
     pullRequestsFailed = true;
+    noteFailure(error);
   }
 
   const warnings: string[] = [];
   if (failedRepos > 0) warnings.push(`${failedRepos} ${failedRepos === 1 ? "repository" : "repositories"} could not be read.`);
   if (pullRequestsFailed) warnings.push("Pull requests could not be read.");
-  const snapshot = buildMonthSnapshot(month, user.login, commits, pullRequests, Date.now(), warnings.join(" "));
-  cache.set(month, { snapshot, at: Date.now() });
-  return snapshot;
+  return {
+    snapshot: buildMonthSnapshot(month, user.login, commits, pullRequests, Date.now(), warnings.join(" ")),
+    incomplete: temporaryFailure !== null,
+  };
+}
+
+interface Flight {
+  readonly manual: boolean;
+  readonly abort: AbortController;
+  promise: Promise<GitHubMonthSnapshot>;
+  /** Set when a refresh took over; callers already waiting get its result. */
+  replacedBy?: Promise<GitHubMonthSnapshot>;
+  /** The one fetch queued behind a manual one, shared by every later press. */
+  followUp?: Promise<GitHubMonthSnapshot>;
+}
+
+const cache = new Map<string, { snapshot: GitHubMonthSnapshot; at: number; ttl: number; incompleteRuns: number }>();
+const failures = new Map<string, { error: unknown; at: number }>();
+const inFlight = new Map<string, Flight>();
+
+function remember(month: string, { snapshot, incomplete }: LoadedMonth, manual: boolean): void {
+  failures.delete(month);
+  // `signedOut` covers setup for all months; see loadMonth.
+  if (snapshot.state !== "ok") return;
+  // Reading an incomplete month again costs a request per repository. The wait
+  // doubles each time, up to the normal lifetime, so one repository that keeps
+  // failing cannot use up a large account's hourly request allowance. A press
+  // starts the waiting over.
+  const incompleteRuns = incomplete ? (manual ? 0 : (cache.get(month)?.incompleteRuns ?? 0)) + 1 : 0;
+  const ttl = incomplete ? Math.min(CACHE_TTL, RETRY_TTL * 2 ** (incompleteRuns - 1)) : CACHE_TTL;
+  cache.set(month, { snapshot, at: Date.now(), ttl, incompleteRuns });
+}
+
+async function runFlight(month: string, flight: Flight): Promise<GitHubMonthSnapshot> {
+  try {
+    const loaded = await loadMonth(month, flight);
+    if (!flight.replacedBy) {
+      remember(month, loaded, flight.manual);
+      return loaded.snapshot;
+    }
+  } catch (error) {
+    if (!flight.replacedBy) {
+      failures.set(month, { error, at: Date.now() });
+      throw error;
+    }
+  } finally {
+    if (inFlight.get(month) === flight) inFlight.delete(month);
+  }
+  return flight.replacedBy;
+}
+
+function startFlight(month: string, manual: boolean): Flight {
+  const flight = { manual, abort: new AbortController() } as Flight;
+  flight.promise = runFlight(month, flight);
+  inFlight.set(month, flight);
+  return flight;
+}
+
+/**
+ * Automatic callers share one fetch per month and the cached result.
+ *
+ * A refresh always returns data requested after the press, because the user may
+ * have just pushed:
+ * - Over an automatic fetch it takes over. The old fetch is cancelled rather
+ *   than left to compete for the same connection, and its callers get the new
+ *   result.
+ * - Over another refresh it queues one more fetch, shared by every press made
+ *   meanwhile. Restarting on each press would let a slow connection never
+ *   finish, and starting beside it would stack.
+ */
+export async function fetchGithubMonth(month: string, refresh = false): Promise<GitHubMonthSnapshot> {
+  monthBounds(month);
+  const running = inFlight.get(month);
+  if (!refresh) {
+    const cached = cache.get(month);
+    if (cached && Date.now() - cached.at < cached.ttl) return cached.snapshot;
+    if (running) return running.promise;
+    const failure = failures.get(month);
+    if (failure && Date.now() - failure.at < RETRY_TTL) throw failure.error;
+    return startFlight(month, false).promise;
+  }
+  if (running?.manual) {
+    running.followUp ??= running.promise
+      .catch(() => null)
+      .then(() => (inFlight.get(month) ?? startFlight(month, true)).promise);
+    return running.followUp;
+  }
+  const flight = startFlight(month, true);
+  if (running) {
+    running.replacedBy = flight.promise;
+    running.abort.abort();
+  }
+  return flight.promise;
 }

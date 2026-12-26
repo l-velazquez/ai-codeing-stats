@@ -76,9 +76,9 @@ The implementation in [`github.ts`](../src/main/github.ts) reads the authenticat
 - Commit subjects beginning with common `Merge pull request`, `Merge branch`, `Merge remote-tracking branch`, or `Merge tag` patterns are excluded.
 - Pull requests count by creation date, even if currently marked merged. This is not a ledger of merge events during the month.
 - Month/day grouping uses local time. Repository totals include PR-only activity too.
-- Failed repository reads or PR reads produce a partial result with a warning. Pagination caps do not currently produce a truncation warning.
+- Failed repository reads or PR reads produce a partial result with a warning. If every repository read fails and the cause is temporary, such as a dropped connection, the month reports an error instead. Pagination caps do not currently produce a truncation warning.
 
-These rules can differ from GitHub's profile graph, include incomplete results for very large accounts, and depend on the credential's access. Month results are cached in memory for ten minutes; Refresh bypasses that cache. The cache is keyed by month, so refresh or restart after changing accounts.
+These rules can differ from GitHub's profile graph, include incomplete results for very large accounts, and depend on the credential's access. Month results are cached in memory for ten minutes, or for less when a temporary failure left gaps; Refresh bypasses that cache. The cache is keyed by month, so refresh or restart after changing accounts.
 
 ### Contributions insights
 
