@@ -174,15 +174,20 @@ async function readLinesFrom(
  * `context` carries whatever a provider must remember between lines of one file
  * (Codex spreads a session's model and workspace across earlier lines), so a
  * resumed read picks up exactly where the previous one stopped.
+ *
+ * With `only`, the files are those of the previous pass and every other one is
+ * taken to be as it was then.
  */
 async function readChangedFiles<C>(
   root: string,
+  only: ReadonlySet<string> | null,
   cache: Map<string, TranscriptFile<C>>,
   fresh: () => C,
   resume: (context: C) => C,
   parse: (line: string, context: C, emit: (record: UsageRecord) => void) => void,
 ): Promise<{ files: string[]; changed: boolean }> {
-  const files = await listFiles(root, ".jsonl");
+  const files = (only !== null && listings.get(root)) || await listFiles(root, ".jsonl");
+  listings.set(root, files);
   const present = new Set(files);
   let changed = false;
 
@@ -193,7 +198,7 @@ async function readChangedFiles<C>(
     unsaved = true;
   }
 
-  for (const path of files) {
+  for (const path of only === null ? files : files.filter((file) => only.has(file))) {
     let info;
     try {
       info = await stat(path);
@@ -269,6 +274,8 @@ function keepLastSubscription(
   return hasSubscriptionReading(next) || !hasSubscriptionReading(previous) ? next : previous;
 }
 
+/** The transcripts the last directory walk found, by root. */
+const listings = new Map<string, string[]>();
 const codexFiles = new Map<string, TranscriptFile<CodexContext>>();
 const claudeFiles = new Map<string, TranscriptFile<null>>();
 
@@ -315,7 +322,7 @@ export function saveTranscripts(): void {
   savedAt = performance.now();
 }
 
-async function scanCodex(root: string): Promise<ScanResult & { changed: boolean }> {
+async function scanCodex(root: string, only: ReadonlySet<string> | null = null): Promise<ScanResult & { changed: boolean }> {
   if (!(await exists(root))) {
     const changed = codexFiles.size > 0;
     codexFiles.clear();
@@ -337,6 +344,7 @@ async function scanCodex(root: string): Promise<ScanResult & { changed: boolean 
 
   const { files, changed } = await readChangedFiles<CodexContext>(
     root,
+    only,
     codexFiles,
     () => ({ state: createCodexState(), subscription: null }),
     (context) => ({ state: { ...context.state }, subscription: context.subscription }),
@@ -381,7 +389,7 @@ async function scanCodex(root: string): Promise<ScanResult & { changed: boolean 
   };
 }
 
-async function scanClaude(root: string): Promise<ScanResult & { changed: boolean }> {
+async function scanClaude(root: string, only: ReadonlySet<string> | null = null): Promise<ScanResult & { changed: boolean }> {
   if (!(await exists(root))) {
     const changed = claudeFiles.size > 0;
     claudeFiles.clear();
@@ -403,6 +411,7 @@ async function scanClaude(root: string): Promise<ScanResult & { changed: boolean
 
   const { files, changed } = await readChangedFiles<null>(
     root,
+    only,
     claudeFiles,
     () => null,
     () => null,
@@ -825,6 +834,7 @@ function aggregate(
 
 interface RecordCache {
   records: UsageRecord[];
+  openCode: ScanResult;
   sources: SourceStatus[];
   subscriptions: SubscriptionUsage[];
   at: number;
@@ -858,17 +868,34 @@ export function markPricingChanged(): void {
   revision += 1;
 }
 
-async function collect(now: number): Promise<RecordCache> {
+/**
+ * Whether a pass can look at these paths alone: transcripts the last walk listed
+ * that are still there. A new, moved, or deleted one needs the walk, and so does
+ * anything that is not a transcript, because it may stand for more than itself.
+ */
+async function allListed(paths: readonly string[]): Promise<boolean> {
+  for (const path of paths) {
+    if (![...listings.values()].some((files) => files.includes(path)) || !(await exists(path))) return false;
+  }
+  return true;
+}
+
+async function collect(now: number, reported: readonly string[] | null = null): Promise<RecordCache> {
   const home = homedir();
+  // What a pass over reported paths leaves alone comes from the pass before it.
+  const base = reported !== null && await allListed(reported) ? cachedRecords : null;
+  const only = base === null ? null : new Set(reported);
+  if (base === null) listings.clear();
   if (transcriptCachePath !== null) await (restoring ??= restoreTranscripts(transcriptCachePath));
   const previousSubscriptions = cachedRecords?.subscriptions ?? [];
   const [results, claudeSubscription] = await Promise.all([
     Promise.all([
-      scanCodex(join(home, ".codex", "sessions")),
-      scanClaude(join(home, ".claude", "projects")),
-      scanOpenCode(join(home, ".local", "share", "opencode", "opencode.db")),
+      scanCodex(join(home, ".codex", "sessions"), only),
+      scanClaude(join(home, ".claude", "projects"), only),
+      base !== null ? { ...base.openCode, changed: false }
+        : scanOpenCode(join(home, ".local", "share", "opencode", "opencode.db")),
     ]),
-    readClaudeSubscription(home),
+    base?.subscriptions.find((usage) => usage.provider === "claude") ?? readClaudeSubscription(home),
   ]);
   const codex = results.find((result) => result.source.provider === "codex")?.subscription ?? {
       provider: "codex" as const,
@@ -884,6 +911,7 @@ async function collect(now: number): Promise<RecordCache> {
   ));
   const cache: RecordCache = {
     records: results.flatMap((result) => result.records),
+    openCode: results[2],
     sources: results.map((result) => result.source),
     subscriptions,
     at: now,
@@ -910,9 +938,13 @@ export async function scanStats(range: RangeKey): Promise<StatsSnapshot> {
  * Re-reads every source, ignoring the coalescing window. The background loop uses
  * this instead of `scanStats` because it needs fresh records, not an aggregate:
  * the ranges each window is showing are projected separately from the cache.
+ *
+ * `reported` are the only paths a watcher saw change since the last pass. If they
+ * are known transcripts, nothing else is looked at; the state is then rebuilt from
+ * all of them either way.
  */
-export async function refreshStats(): Promise<void> {
-  await collect(Date.now());
+export async function refreshStats(reported: readonly string[] | null = null): Promise<void> {
+  await collect(Date.now(), reported);
 }
 
 export async function refreshSubscriptions(): Promise<SubscriptionUsage[]> {
@@ -934,6 +966,7 @@ export function resetStatsCache(): void {
   cachedRecords = null;
   codexFiles.clear();
   claudeFiles.clear();
+  listings.clear();
   openCodeSignature = null;
   subscriptionSignature = "";
   sourceSignature = "";

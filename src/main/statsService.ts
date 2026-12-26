@@ -2,7 +2,8 @@ import type { RangeKey, StatsSnapshot } from "../shared/types";
 import { menuBarSummary, type MenuBarState } from "../shared/menuBar";
 
 export interface StatsSource {
-  refresh: () => Promise<unknown>;
+  /** With `paths`, only those files are known to have changed; without, everything has to be checked. */
+  refresh: (paths?: readonly string[] | null) => Promise<unknown>;
   read: (range: RangeKey, today?: boolean, since?: number) => StatsSnapshot;
   /**
    * A counter that moves only when a refresh found different usage on disk.
@@ -33,6 +34,8 @@ export class StatsService {
   private pending: Promise<MenuBarState> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
+  /** Whether the pass in flight checks every source, or has to before it ends. */
+  private full = false;
   private generation = 0;
   private intervalMs = LIVE_INTERVAL_MS;
   private publishedRevision: number | null = null;
@@ -55,10 +58,15 @@ export class StatsService {
    * at this interval a visible "Refreshing…" would blink continuously -- and it
    * reports `updated` only when the data really moved, so an idle tick costs the
    * renderers nothing.
+   *
+   * `paths` is for the watcher: see `StatsSource.refresh`.
    */
-  refresh = (options?: { silent?: boolean }): Promise<MenuBarState> => {
+  refresh = (options?: { silent?: boolean; paths?: readonly string[] | null }): Promise<MenuBarState> => {
     const silent = options?.silent === true;
+    const paths = options?.paths ?? null;
     if (this.pending) {
+      // The poll and the refresh button must not be answered by a look at a few files.
+      if (paths === null) this.full = true;
       if (!silent && !this.state.refreshing) {
         this.state = { ...this.state, refreshing: true };
         this.emit();
@@ -67,7 +75,12 @@ export class StatsService {
     }
     if (!silent) this.state = { ...this.state, refreshing: true };
     // Defer the read so pending is set before any listener can request a refresh.
-    this.pending = Promise.resolve().then(() => this.source.refresh()).then(() => {
+    // A failed pass leaves no telling what it missed, so the next one checks everything.
+    this.full = paths === null || this.state.error !== null;
+    this.pending = Promise.resolve().then(async () => {
+      if (!this.full) await this.source.refresh(paths);
+      if (this.full) await this.source.refresh();
+    }).then(() => {
       const revision = this.source.revision?.() ?? null;
       const summary = menuBarSummary(this.source.read("7d", true));
       // Prices can change before a scan starts, and dates change without disk

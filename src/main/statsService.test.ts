@@ -105,6 +105,46 @@ it("shows the spinner for a refresh the user asked for", async () => {
   expect(events.mock.calls.at(-1)?.[1]).toBe(false);
 });
 
+it("passes reported files on, and never lets them stand in for a full pass", async () => {
+  const releases: (() => void)[] = [];
+  const refresh = vi.fn((_paths?: readonly string[] | null) => new Promise<void>((resolve) => { releases.push(resolve); }));
+  const service = new StatsService({ refresh, read: snapshot, revision: () => 1 });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  const reported = service.refresh({ silent: true, paths: ["/a.jsonl"] });
+  await settle();
+  // The refresh button and the poll arrive while only one file is being read.
+  const manual = service.refresh();
+  void service.refresh({ silent: true });
+  expect(service.getState().refreshing).toBe(true);
+  releases[0]();
+  await settle();
+  expect(refresh.mock.calls).toEqual([[["/a.jsonl"]], []]);
+  expect(service.getState().refreshing).toBe(true);
+  releases[1]();
+  await Promise.all([reported, manual]);
+  expect(service.getState().refreshing).toBe(false);
+
+  // A full pass covers a report that comes in meanwhile, and no paths means a full pass.
+  const full = service.refresh({ silent: true, paths: null });
+  await settle();
+  void service.refresh({ silent: true, paths: ["/b.jsonl"] });
+  releases[2]();
+  await full;
+  expect(refresh.mock.calls.slice(2)).toEqual([[]]);
+});
+
+it("checks everything after a failed pass, whatever was reported since", async () => {
+  let fail = true;
+  const refresh = vi.fn(async (_paths?: readonly string[] | null) => { if (fail) throw new Error("disk unavailable"); });
+  const service = new StatsService({ refresh, read: snapshot });
+  await service.refresh({ silent: true });
+  fail = false;
+  await service.refresh({ silent: true, paths: ["/a.jsonl"] });
+  await service.refresh({ silent: true, paths: ["/b.jsonl"] });
+  expect(refresh.mock.calls).toEqual([[], [], [["/b.jsonl"]]]);
+});
+
 it("publishes prices changed before refresh and then leaves idle scans quiet", async () => {
   let revision = 1;
   const service = new StatsService({ refresh: async () => {}, read: snapshot, revision: () => revision });
