@@ -204,7 +204,8 @@ describe("a server that stops answering", () => {
     fault = (kind) => (kind === "commits" ? "hang" : null);
     await expect(fetchGithubMonth(MONTH)).rejects.toThrow("stopped answering");
     expect(requests.commits).toBe(6);
-    expect(requests.prs).toBe(0);
+    // Read beside the commits, so it was already sent.
+    expect(requests.prs).toBe(1);
   });
 
   it("bounds timeouts even when other repositories answer", async () => {
@@ -242,12 +243,12 @@ describe("failed fetches", () => {
   it.each<Kind>(["user", "list"])("waits a minute before retrying a failed %s request, except on refresh", async (kind) => {
     fault = (requested) => (requested === kind ? 502 : null);
     await expect(fetchGithubMonth(MONTH)).rejects.toThrow("HTTP 502");
-    const afterFirst = total();
+    expect(requests[kind]).toBe(1);
     for (let scan = 0; scan < 10; scan += 1) await expect(fetchGithubMonth(MONTH)).rejects.toThrow("HTTP 502");
-    expect(total()).toBe(afterFirst);
+    expect(requests[kind]).toBe(1);
 
     await expect(fetchGithubMonth(MONTH, true)).rejects.toThrow("HTTP 502");
-    expect(total()).toBe(2 * afterFirst);
+    expect(requests[kind]).toBe(2);
 
     fault = () => null;
     clock += 60_000;

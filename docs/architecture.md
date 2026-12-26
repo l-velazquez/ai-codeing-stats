@@ -31,6 +31,7 @@ flowchart LR
 | `src/main/menuBar.ts` | Native tray, panel placement/window, quick actions, theme updates |
 | `src/main/claudeStatusLine.ts` | Claude wrapper installation and capture parsing |
 | `src/main/github.ts` | Credential discovery, API reads, month aggregation/cache |
+| `src/main/githubStore.ts` | Commits kept on disk between launches: validation, expiry, size limit, atomic writes |
 | `src/main/systemChecks.ts` | Tool discovery and setup status |
 | `src/main/settingsStore.ts` | Atomic preference persistence and usable window bounds |
 | `src/preload/index.ts` | Typed IPC facade and event subscription cleanup |
@@ -59,6 +60,14 @@ GitHub uses a separate ten-minute in-memory month cache and renderer month curso
 Automatic callers of the same month share one fetch. A refresh always returns data requested after the press: it cancels and replaces an automatic fetch, or queues one follow-up behind another refresh, and further presses share that follow-up. A request times out when nothing arrives for ten seconds, before or during the body, so a slow response that keeps arriving can finish; two minutes is the overall limit. Six temporary failures in a row (network, timeout, rate limit, 5xx, or rejected sign-in), or thirty timeouts in total, end the whole fetch.
 
 A failed fetch, or a missing `gh` sign-in, is remembered for one minute, so scans do not repeat it; Refresh ignores that. A month with temporary gaps is kept for one minute, then two, four, and eight, up to the normal ten while it stays incomplete. Repositories GitHub refuses to read, such as empty ones, do not shorten the cache. If no repository could be read for a temporary reason, the fetch fails instead of reporting zero commits.
+
+A fetch requests the user and the first repository page together, then pull requests beside the remaining pages and the commits. Repositories are listed newest push first, so when the first page reaches back past the start of the month, no other page is requested; otherwise the other four are requested at once.
+
+`GithubStore` keeps each repository's commits in `github-commits.json`, for one account at a time and by the month's exact bounds, which move with the time zone. An automatic fetch skips the commit request when it finds a stored answer under a hash of the repository's ID, name, `pushed_at`, and default branch from the listing, so a change to any of them is a miss. The file holds only commit hashes, times, and subjects; names and links come from the listing. Pull requests are always requested. Some answers are never stored: failed reads, reads that reached the page limit, and reads less than five minutes after the repository's last push. `pushed_at` has whole seconds and can appear before the commits do, so an answer that close to a push may be incomplete. Ages use GitHub's `Date` header, not the local clock; without that header nothing is stored or reused.
+
+A push is not the only thing that changes the answer. Linking an email address to the account later adds commits without one, so Refresh ignores the stored month and replaces it, and stored answers expire after 24 hours. While the app runs, each fetch after a month's first also asks again about its six oldest answers that are over an hour old, so they rarely expire together. If such a check fails for a passing reason, the stored answer is used until it expires; if GitHub refuses the repository, it is dropped. An unreadable file, another version, or any invalid field makes the store start empty. The store is only enabled by `setGithubStorePath()`; without it, nothing is kept beyond the in-memory month cache.
+
+Everything kept belongs to one token. When the token changes, is missing, or gets a 401, the in-memory months are dropped, and a fetch still running with the old token is neither kept nor shown: it is read again. A missing or rejected token, or a different account, also deletes the file. Every call compares the modification time of `gh`'s `hosts.yml`, which `gh` writes last when it signs in, signs out, or switches, so a change takes effect at the next scan instead of when the month cache expires.
 
 ## Bridge contract
 

@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { GitHubCommitEntry, GitHubDay, GitHubMonthSnapshot, GitHubRepoMonthActivity } from "../shared/types";
+import { digest, GithubStore, isStoredRead, MAX_AGE, type StoredRead } from "./githubStore";
 
 const execFileAsync = promisify(execFile);
 
@@ -26,6 +28,20 @@ const MAX_FAILURES_IN_A_ROW = REPO_CONCURRENCY;
 const MAX_TIMEOUTS = 5 * REPO_CONCURRENCY;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
+/**
+ * How long after its last push a repository's commits may be stored. `pushed_at`
+ * has whole seconds, so a second push can hide behind the first, and GitHub may
+ * show the new time before the new commits. Both pass within seconds. Reads are
+ * ten minutes apart, so waiting five minutes costs one more request per push.
+ */
+const PUSH_SETTLE_TIME = 5 * 60_000;
+/**
+ * While the app runs, each read also asks again about the few stored answers
+ * that are oldest, from this age. They then rarely reach MAX_AGE together, which
+ * would make one read slow.
+ */
+const RECHECK_AGE = 60 * 60_000;
+const MERGE_SUBJECT = /^Merge (pull request|branch|remote-tracking branch|tag)/i;
 
 export interface FetchedCommit {
   readonly repo: string;
@@ -55,8 +71,10 @@ interface RestCommit {
 }
 
 interface RestRepo {
+  readonly id: number;
   readonly full_name: string;
   readonly pushed_at: string;
+  readonly default_branch: string;
 }
 
 interface SearchIssue {
@@ -122,7 +140,7 @@ export function buildMonthSnapshot(
     return bucket;
   };
   for (const commit of commits) {
-    if (!/^Merge (pull request|branch|remote-tracking branch|tag)/i.test(commit.message)) {
+    if (!MERGE_SUBJECT.test(commit.message)) {
       bucketFor(commit.at)?.commits.push(commit);
     }
   }
@@ -273,6 +291,11 @@ interface Session {
   readonly abort: AbortController;
   failuresInARow: number;
   timeouts: number;
+  /**
+   * GitHub's clock at the first response, NaN if it sent none. Everything else is
+   * read later, so a push that looks settled at this time was settled when read.
+   */
+  serverTime?: number;
 }
 
 function isRateLimited(response: Response, body: string): boolean {
@@ -301,6 +324,7 @@ async function request<T>(path: string, session: Session): Promise<T> {
       signal: AbortSignal.any([session.abort.signal, idle.signal, AbortSignal.timeout(REQUEST_LIMIT)]),
     });
     timer.refresh();
+    session.serverTime ??= Date.parse(response.headers.get("date") ?? "");
     const decoder = new TextDecoder();
     let body = "";
     for await (const chunk of response.body ?? []) {
@@ -309,6 +333,9 @@ async function request<T>(path: string, session: Session): Promise<T> {
     }
     if (response.ok) return JSON.parse(body) as T;
     if (response.status === 401) {
+      // GitHub's own refusal, unlike a timeout or an outage. A read that still
+      // uses an earlier token says nothing about the present sign-in.
+      if (session.token === currentToken) forgetSignIn();
       throw new GithubError("GitHub rejected the stored credentials. Run `gh auth login` to refresh them.", true);
     }
     if (isRateLimited(response, body)) {
@@ -347,12 +374,12 @@ async function ghApi<T>(path: string, session: Session): Promise<T> {
   }
 }
 
-async function ghApiPages<T>(path: string, session: Session, maxItems = Number.POSITIVE_INFINITY): Promise<T[]> {
+async function ghApiPages<T>(path: string, session: Session): Promise<T[]> {
   const items: T[] = [];
-  for (let page = 1; page <= MAX_PAGES && items.length < maxItems; page += 1) {
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
     const separator = path.includes("?") ? "&" : "?";
     const batch = await ghApi<T[]>(`${path}${separator}per_page=${PAGE_SIZE}&page=${page}`, session);
-    items.push(...batch.slice(0, maxItems - items.length));
+    items.push(...batch);
     if (batch.length < PAGE_SIZE) break;
   }
   return items;
@@ -371,21 +398,29 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, worker: (item:
   return results;
 }
 
-async function listCandidateRepos(session: Session, monthStartMs: number): Promise<string[]> {
+function listRepoPage(session: Session, page: number): Promise<RestRepo[]> {
   const affiliation = encodeURIComponent("owner,collaborator,organization_member");
-  const seen = new Set<string>();
-  const candidates: string[] = [];
-  const repos = await ghApiPages<RestRepo>(
-    `/user/repos?sort=pushed&direction=desc&visibility=all&affiliation=${affiliation}`,
+  return ghApi<RestRepo[]>(
+    `/user/repos?sort=pushed&direction=desc&visibility=all&affiliation=${affiliation}&per_page=${PAGE_SIZE}&page=${page}`,
     session,
-    MAX_REPOS,
   );
-  for (const repo of repos) {
-    if (seen.has(repo.full_name)) continue;
-    seen.add(repo.full_name);
-    if (new Date(repo.pushed_at).getTime() >= monthStartMs) candidates.push(repo.full_name);
+}
+
+async function listCandidateRepos(session: Session, firstPage: RestRepo[], monthStartMs: number): Promise<RestRepo[]> {
+  const repos = [...firstPage];
+  // The newest push comes first, so once a page ends before the month, later
+  // pages hold nothing. A missing date proves nothing and does not count.
+  const last = firstPage.at(-1);
+  if (firstPage.length === PAGE_SIZE && !(Date.parse(last?.pushed_at ?? "") < monthStartMs)) {
+    const pages = Array.from({ length: MAX_REPOS / PAGE_SIZE - 1 }, (_, index) => listRepoPage(session, index + 2));
+    repos.push(...(await Promise.all(pages)).flat());
   }
-  return candidates.slice(0, MAX_REPOS);
+  const seen = new Set<string>();
+  return repos.filter((repo) => {
+    if (seen.has(repo.full_name)) return false;
+    seen.add(repo.full_name);
+    return new Date(repo.pushed_at).getTime() >= monthStartMs;
+  });
 }
 
 async function fetchPullRequests(session: Session, login: string, start: number, end: number): Promise<FetchedPullRequest[]> {
@@ -414,6 +449,8 @@ interface LoadedMonth {
   readonly snapshot: GitHubMonthSnapshot;
   /** Something is missing that a later read may well find. */
   readonly incomplete: boolean;
+  /** The token it was read with, or null when there was none. */
+  readonly token: string | null;
 }
 
 /**
@@ -423,26 +460,111 @@ interface LoadedMonth {
  */
 let signedOut: { cliInstalled: boolean; at: number } | null = null;
 
-async function loadMonth(month: string, { abort, manual }: Flight): Promise<LoadedMonth> {
+let store: GithubStore | null = null;
+
+/**
+ * The token the last check found, or null when there was none or GitHub refused
+ * it. What was read with any other token belongs to an earlier sign-in, so it is
+ * neither kept nor shown.
+ */
+let currentToken: string | null = null;
+
+function setToken(token: string | null): void {
+  if (token === currentToken) return;
+  currentToken = token;
+  cache.clear();
+  failures.clear();
+}
+
+/** Private commit subjects should not outlast the access they came from. */
+function forgetSignIn(): void {
+  setToken(null);
+  store?.clear();
+}
+
+/** Changes when `gh` signs in, signs out, or switches accounts. Costs one stat, where asking `gh` starts a process. */
+function ghSignInStamp(): number {
+  const config = process.env.GH_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "gh");
+  try {
+    return statSync(join(config, "hosts.yml")).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+let signInStamp = ghSignInStamp();
+
+/** Makes the next read ask `gh` again, instead of showing the earlier account until the cache expires. */
+function noticeSignInChange(): void {
+  const stamp = ghSignInStamp();
+  if (stamp === signInStamp) return;
+  signInStamp = stamp;
+  signedOut = null;
+  setToken(null);
+}
+
+/** Keeps commits in this file between launches. Until it is called, nothing is stored. */
+export function setGithubStorePath(path: string): void {
+  store = new GithubStore(path);
+}
+
+async function loadMonth(month: string, flight: Flight): Promise<LoadedMonth> {
+  const { abort, manual } = flight;
   if (!manual && signedOut && Date.now() - signedOut.at < RETRY_TTL) {
-    return { snapshot: setupSnapshot(month, signedOut.cliInstalled), incomplete: false };
+    return { snapshot: setupSnapshot(month, signedOut.cliInstalled), incomplete: false, token: null };
   }
   const credentials = await resolveCredentials();
   signedOut = credentials.token ? null : { cliInstalled: credentials.cliInstalled, at: Date.now() };
-  if (!credentials.token) return { snapshot: setupSnapshot(month, credentials.cliInstalled), incomplete: false };
+  if (!credentials.token) {
+    // If `gh` only failed to answer, the cost is one full read.
+    forgetSignIn();
+    return { snapshot: setupSnapshot(month, credentials.cliInstalled), incomplete: false, token: null };
+  }
+  setToken(credentials.token);
   const session: Session = { token: credentials.token, abort, failuresInARow: 0, timeouts: 0 };
 
   const { start, end } = monthBounds(month);
-  const user = await ghApi<{ login: string }>("/user", session);
-
-  const repos = await listCandidateRepos(session, start);
+  const [user, firstPage] = await Promise.all([ghApi<{ id: number; login: string }>("/user", session), listRepoPage(session, 1)]);
+  const pullRequestRead = fetchPullRequests(session, user.login, start, end).then(
+    (items) => ({ items, error: null }),
+    (error: unknown) => ({ items: [], error }),
+  );
+  const repos = await listCandidateRepos(session, firstPage, start);
+  const now = session.serverTime ?? Number.NaN;
+  const account = digest(user.id, user.login);
+  // The exact bounds, because they move with the time zone.
+  const storedMonth = `${start}-${end}`;
+  const stored = session.token === currentToken ? store?.month(account, storedMonth) : undefined;
+  // Whatever the listing can show about a change is in the key: a stored answer
+  // is found only if none of it did. Commits are read from the default branch,
+  // and switching that is not a push.
+  const keyOf = (repo: RestRepo) => digest(repo.id, repo.full_name, repo.pushed_at, repo.default_branch);
+  const known = new Map<string, StoredRead>();
+  // A refresh reads everything again, because some changes do not show in the listing.
+  for (const repo of manual ? [] : repos) {
+    const read = stored?.get(keyOf(repo));
+    if (read && now >= read.readAt && now - read.readAt < MAX_AGE) known.set(keyOf(repo), read);
+  }
+  // Not on the first read after launch, which somebody is waiting for.
+  const rechecks = new Map(
+    [...known]
+      .filter(([, read]) => cache.has(month) && now - read.readAt >= RECHECK_AGE)
+      .sort(([, a], [, b]) => a.readAt - b.readAt)
+      .slice(0, REPO_CONCURRENCY),
+  );
   let failedRepos = 0;
   let temporaryFailure: GithubError | null = null;
   const noteFailure = (error: unknown) => {
     if (error instanceof GithubError && error.temporary) temporaryFailure = error;
   };
   const commits = (
-    await mapLimit(repos, REPO_CONCURRENCY, async (repo) => {
+    await mapLimit(repos, REPO_CONCURRENCY, async (listed) => {
+      const repo = listed.full_name;
+      const key = keyOf(listed);
+      const urlOf = (sha: string) => `https://github.com/${repo}/commit/${sha}`;
+      const toCommits = (read: StoredRead) => read.commits.map((commit) => ({ ...commit, repo, url: urlOf(commit.sha) }));
+      const entry = known.get(key);
+      if (entry && !rechecks.has(key)) return toCommits(entry);
       try {
         const items = await ghApiPages<RestCommit>(
           `/repos/${repo}/commits?author=${encodeURIComponent(user.login)}` +
@@ -450,14 +572,27 @@ async function loadMonth(month: string, { abort, manual }: Flight): Promise<Load
             `&until=${encodeURIComponent(isoWithLocalOffset(end))}`,
           session,
         );
-        return items.map((item) => ({
-          repo,
-          sha: item.sha,
-          message: (item.commit.message.split("\n")[0] ?? "").trim(),
-          at: new Date(item.commit.author?.date ?? item.commit.committer?.date ?? 0).getTime(),
-          url: item.html_url,
-        }));
+        const commits = items
+          .map((item) => ({
+            repo,
+            sha: item.sha,
+            message: (item.commit.message.split("\n")[0] ?? "").trim(),
+            at: new Date(item.commit.author?.date ?? item.commit.committer?.date ?? 0).getTime(),
+            url: item.html_url,
+          }))
+          // The snapshot leaves these out too; dropping them here keeps them off the disk.
+          .filter((commit) => !MERGE_SUBJECT.test(commit.message) && commit.at >= start && commit.at < end);
+        const read = { readAt: now, commits: commits.map(({ sha, message, at }) => ({ sha, message, at })) };
+        const capped = items.length >= MAX_PAGES * PAGE_SIZE;
+        const settled = now - Date.parse(listed.pushed_at) >= PUSH_SETTLE_TIME;
+        const linked = commits.every((commit) => commit.url === urlOf(commit.sha));
+        known.delete(key);
+        if (!capped && settled && linked && isStoredRead(read)) known.set(key, read);
+        return commits;
       } catch (error) {
+        // A stored answer that could not be checked is still within its age.
+        if (entry && error instanceof GithubError && error.temporary) return toCommits(entry);
+        known.delete(key);
         failedRepos += 1;
         noteFailure(error);
         return [];
@@ -466,22 +601,19 @@ async function loadMonth(month: string, { abort, manual }: Flight): Promise<Load
   ).flat();
   // Nothing was read and the cause is passing: "0 commits" would be a guess.
   if (temporaryFailure && failedRepos === repos.length) throw temporaryFailure;
+  // Kept even when incomplete, so the next read only asks for the rest.
+  if (!flight.replacedBy && session.token === currentToken) store?.replace(account, storedMonth, known, now);
 
-  let pullRequests: FetchedPullRequest[] = [];
-  let pullRequestsFailed = false;
-  try {
-    pullRequests = await fetchPullRequests(session, user.login, start, end);
-  } catch (error) {
-    pullRequestsFailed = true;
-    noteFailure(error);
-  }
+  const { items: pullRequests, error: pullRequestError } = await pullRequestRead;
+  if (pullRequestError) noteFailure(pullRequestError);
 
   const warnings: string[] = [];
   if (failedRepos > 0) warnings.push(`${failedRepos} ${failedRepos === 1 ? "repository" : "repositories"} could not be read.`);
-  if (pullRequestsFailed) warnings.push("Pull requests could not be read.");
+  if (pullRequestError) warnings.push("Pull requests could not be read.");
   return {
     snapshot: buildMonthSnapshot(month, user.login, commits, pullRequests, Date.now(), warnings.join(" ")),
     incomplete: temporaryFailure !== null,
+    token: session.token,
   };
 }
 
@@ -514,9 +646,11 @@ function remember(month: string, { snapshot, incomplete }: LoadedMonth, manual: 
 
 async function runFlight(month: string, flight: Flight): Promise<GitHubMonthSnapshot> {
   try {
-    const loaded = await loadMonth(month, flight);
+    let loaded = await loadMonth(month, flight);
+    // The sign-in changed during the read: read again as whoever is signed in now.
+    if (loaded.token !== currentToken) loaded = await loadMonth(month, flight);
     if (!flight.replacedBy) {
-      remember(month, loaded, flight.manual);
+      if (loaded.token === currentToken) remember(month, loaded, flight.manual);
       return loaded.snapshot;
     }
   } catch (error) {
@@ -525,6 +659,8 @@ async function runFlight(month: string, flight: Flight): Promise<GitHubMonthSnap
       throw error;
     }
   } finally {
+    // Requests run side by side, so one failure can leave others open.
+    flight.abort.abort();
     if (inFlight.get(month) === flight) inFlight.delete(month);
   }
   return flight.replacedBy;
@@ -551,6 +687,7 @@ function startFlight(month: string, manual: boolean): Flight {
  */
 export async function fetchGithubMonth(month: string, refresh = false): Promise<GitHubMonthSnapshot> {
   monthBounds(month);
+  noticeSignInChange();
   const running = inFlight.get(month);
   if (!refresh) {
     const cached = cache.get(month);
