@@ -8,7 +8,15 @@ import { resolveTheme, themeBackground, type Settings } from "../shared/settings
 import { fetchGithubMonth } from "./github";
 import { githubRemotes } from "./gitRemotes";
 import { installClaudeStatusLine } from "./claudeStatusLine";
-import { cachedStats, markPricingChanged, refreshStats, statsRevision } from "./scanner";
+import {
+  cachedStats,
+  markPricingChanged,
+  refreshStats,
+  saveTranscripts,
+  setTranscriptCachePath,
+  statsRevision,
+  transcriptSaveDue,
+} from "./scanner";
 import { LIVE_INTERVAL_MS, StatsService, WATCHED_INTERVAL_MS } from "./statsService";
 import { SourceWatcher, transcriptWatchTargets } from "./sourceWatcher";
 import { MenuBar } from "./menuBar";
@@ -32,6 +40,19 @@ let pricing: PricingUpdater | null = null;
 // Watching the transcript directories is what makes usage feel live; the poll
 // behind it only has to cover what a watcher can miss.
 const watcher = new SourceWatcher(transcriptWatchTargets(), () => stats.refresh({ silent: true }));
+
+// Saving blocks this process briefly, so it waits until the windows have
+// painted the scan that made it due.
+const TRANSCRIPT_SAVE_DELAY_MS = 3_000;
+let saveTranscriptsTimer: NodeJS.Timeout | null = null;
+
+function scheduleTranscriptSave(): void {
+  if (saveTranscriptsTimer !== null || !transcriptSaveDue()) return;
+  saveTranscriptsTimer = setTimeout(() => {
+    saveTranscriptsTimer = null;
+    saveTranscripts();
+  }, TRANSCRIPT_SAVE_DELAY_MS);
+}
 
 function startScanning(): void {
   const watched = watcher.start();
@@ -231,11 +252,15 @@ app.whenReady().then(() => {
   });
   pricing.setEnabled(settings.livePricing);
 
+  // Only the primary instance gets here, so a second launch never writes the file.
+  setTranscriptCachePath(join(app.getPath("userData"), "transcripts.cache"));
+
   createWindow();
   menuBar = new MenuBar(stats, settings, openDashboard);
   stats.subscribe((state, updated) => {
     broadcast("azul-code:menubar-changed", state);
     if (updated) broadcast("azul-code:stats-changed");
+    scheduleTranscriptSave();
   });
   startScanning();
   // A directory that only appears after launch is picked up by re-watching here.
@@ -247,7 +272,14 @@ app.whenReady().then(() => {
   });
 });
 
-app.on("before-quit", () => { stopScanning(); pricing?.stop(); menuBar?.destroy(); menuBar = null; });
+app.on("before-quit", () => {
+  stopScanning();
+  pricing?.stop();
+  menuBar?.destroy();
+  menuBar = null;
+  if (saveTranscriptsTimer !== null) clearTimeout(saveTranscriptsTimer);
+  saveTranscripts();
+});
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();

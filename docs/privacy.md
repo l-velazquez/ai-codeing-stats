@@ -4,7 +4,7 @@
 
 ## What the app reads
 
-azul-code opens local agent transcript files and the OpenCode database to extract usage metadata. It retains normalized token counts, costs, models, timestamps, session IDs, and workspace paths in memory for the dashboard. Prompt text and tool output are not included in the dashboard data model.
+azul-code opens local agent transcript files and the OpenCode database to extract usage metadata. It retains normalized token counts, costs, models, timestamps, session IDs, and workspace paths in memory for the dashboard, and in a local file so that the next launch does not have to read every transcript again. Prompt text and tool output are not included in the dashboard data model.
 
 “Metadata only” describes what is extracted and displayed. The scanner streams transcript lines, and parsing an assistant JSON record can temporarily bring other fields into process memory. It does not mean the underlying transcript bytes are never read.
 
@@ -14,6 +14,7 @@ azul-code opens local agent transcript files and the OpenCode database to extrac
 | --- | --- |
 | `~/Library/Application Support/azul-code/settings.json` | Desktop preferences and window bounds |
 | `~/Library/Application Support/azul-code/pricing.json` | Model prices from models.dev and when each was first seen; absent while live pricing is off |
+| `~/Library/Application Support/azul-code/transcripts.cache` | Usage already extracted from Claude Code and Codex transcripts, reused at the next launch |
 | `~/.claude/settings.json` | Updated only when connecting Claude allowance capture |
 | `~/.claude/azul-code/azul-code-statusline.sh` | Installed allowance wrapper |
 | `~/.claude/azul-code/previous-statusline-command` | Previous status-line command, when one exists |
@@ -21,6 +22,8 @@ azul-code opens local agent transcript files and the OpenCode database to extrac
 | `~/.claude/azul-code/statusline-input.*` and `rate-limits.json.*` | Temporary wrapper input/output candidates |
 
 Electron may also create normal runtime storage within its user-data directory. Browser previews use localStorage for demo preferences. Usage snapshots and GitHub month results are held in memory rather than an app-managed historical database.
+
+`transcripts.cache` holds, for each transcript, its path, size, timestamps, and file identity; the token counts, model, time, session ID, workspace path, message and request IDs, and reported cost of each usage record; the latest Codex allowance; and a one-way SHA-256 fingerprint of the last bytes read, used to recognise the file. It holds no prompt text, replies, or tool output, and no calculated prices. That is the same kind of data as the transcripts themselves, so it is written with mode `0600` and never leaves the Mac. Usage from a deleted transcript is removed at the next write: when azul-code quits, or within about ten minutes while it runs. OpenCode and GitHub data are not stored.
 
 Settings writes use a temporary file and rename with mode `0600`. Failed preference writes are best-effort: the current session may reflect a change that did not persist.
 
@@ -45,6 +48,8 @@ Opening setup guides or GitHub links uses your external browser. Copying a contr
 ## Reset or remove app-owned data
 
 Quit azul-code before changing its files. To reset desktop preferences, move `~/Library/Application Support/azul-code/settings.json` aside, then relaunch. Keep a backup if you want to restore appearance or window settings.
+
+`transcripts.cache` can be deleted at any time while azul-code is closed. The next launch reads every transcript again and creates a new one.
 
 To disconnect Claude manually, first back up `~/.claude/settings.json`. If its status-line command still points to the azul-code wrapper, restore the command from `previous-statusline-command`; if no prior command existed, remove the azul-code `statusLine` configuration. Preserve unrelated settings and any later user changes. Only after disconnecting the command should you remove `~/.claude/azul-code/`. There is currently no in-app disconnect action.
 

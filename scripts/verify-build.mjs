@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const preloadPath = resolve("out/preload/index.cjs");
@@ -13,6 +13,14 @@ if (!existsSync(mainPath) || !readFileSync(mainPath, "utf8").includes("../preloa
 }
 
 console.log("Verified Electron preload bridge bundle.");
+
+// transcriptCache.ts trusts saved results only from the same code, which it
+// identifies by hashing its own file. In a second file a parser could change unnoticed.
+const mainFiles = readdirSync(resolve("out/main"), { recursive: true });
+if (mainFiles.length !== 1 || !readFileSync(mainPath, "utf8").includes("readFileSync(import.meta.filename)")) {
+  throw new Error(`The main process must be one file that can identify itself, found: ${mainFiles.join(", ")}`);
+}
+console.log("Verified the build identity of saved transcripts.");
 
 for (const asset of ["trayTemplate.png", "trayTemplate@2x.png"]) {
   if (!existsSync(resolve("resources", asset))) throw new Error(`Missing menu bar asset: ${asset}`);
