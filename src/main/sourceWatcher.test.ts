@@ -3,6 +3,7 @@ import {
   SourceWatcher,
   transcriptWatchTargets,
   WATCH_DEBOUNCE_MS,
+  WATCH_MAX_PATHS,
   WATCH_MIN_GAP_MS,
   type WatchFactory,
 } from "./sourceWatcher";
@@ -11,7 +12,7 @@ afterEach(() => vi.useRealTimers());
 
 /** Stands in for fs.watch: records what was watched and fires events on demand. */
 function fakeWatch(missing: string[] = []) {
-  const listeners = new Map<string, () => void>();
+  const listeners = new Map<string, (file?: string | null) => void>();
   const closed: string[] = [];
   const factory: WatchFactory = (path, recursive, listener) => {
     if (missing.includes(path)) throw new Error("ENOENT");
@@ -24,7 +25,7 @@ function fakeWatch(missing: string[] = []) {
     factory,
     watched,
     closed,
-    fire: (path: string) => listeners.get(path)?.(),
+    fire: (path: string, file?: string | null) => listeners.get(path)?.(file),
     any: () => [...listeners.values()][0]?.(),
   };
 }
@@ -104,6 +105,48 @@ it("keeps watching after a scan throws", async () => {
   watcher.stop();
 });
 
+it("tells each scan which files changed since the one before it", async () => {
+  vi.useFakeTimers();
+  const fake = fakeWatch();
+  let during = () => {};
+  const scan = vi.fn(async (_paths: string[] | null) => { during(); });
+  const watcher = new SourceWatcher(TARGETS, scan, { watch: fake.factory });
+  const next = async (...events: [string, (string | null)?][]) => {
+    for (const [path, file] of events) fake.fire(path, file);
+    await vi.advanceTimersByTimeAsync(WATCH_DEBOUNCE_MS + WATCH_MIN_GAP_MS);
+    return scan.mock.lastCall?.[0];
+  };
+  watcher.start();
+  // Nothing was watched before the first scan.
+  expect(await next(["/claude", "p/a.jsonl"])).toBeNull();
+  expect(await next(["/claude", "p/a.jsonl"], ["/claude", "p/a.jsonl"], ["/codex", "b.jsonl"])).toEqual(["/claude/p/a.jsonl", "/codex/b.jsonl"]);
+
+  // A change that lands while a scan runs belongs to the next one.
+  during = () => { during = () => {}; fake.fire("/claude", "late.jsonl"); };
+  await next(["/claude", "p/a.jsonl"]);
+  expect(scan.mock.calls.slice(-2)).toEqual([[["/claude/p/a.jsonl"]], [["/claude/late.jsonl"]]]);
+
+  // One event without a name puts every file in doubt, in either order.
+  expect(await next(["/claude", "p/a.jsonl"], ["/codex", null], ["/claude", "p/b.jsonl"])).toBeNull();
+  expect(await next(["/claude", "p/a.jsonl"])).toEqual(["/claude/p/a.jsonl"]);
+
+  const many = Array.from({ length: WATCH_MAX_PATHS + 1 }, (_, index): [string, string] => ["/claude", `${index}.jsonl`]);
+  expect(await next(...many.slice(1))).toHaveLength(WATCH_MAX_PATHS);
+  expect(await next(...many)).toBeNull();
+
+  // A failed scan may have missed what it was told about.
+  during = () => { during = () => {}; throw new Error("disk unavailable"); };
+  await next(["/claude", "p/a.jsonl"]);
+  expect(await next(["/claude", "p/b.jsonl"])).toBeNull();
+
+  // So may a watcher that was stopped, as it is while the Mac sleeps.
+  fake.fire("/claude", "p/a.jsonl");
+  watcher.stop();
+  watcher.start();
+  expect(await next(["/claude", "p/b.jsonl"])).toBeNull();
+  watcher.stop();
+});
+
 it("skips a provider that is not installed and reports what it watches", () => {
   const fake = fakeWatch(["/codex"]);
   const watcher = new SourceWatcher(TARGETS, async () => {}, { watch: fake.factory });
@@ -151,10 +194,10 @@ it("sees a real append inside a nested project directory", async () => {
   const { join } = await import("node:path");
 
   const root = mkdtempSync(join(tmpdir(), "azul-watch-"));
-  const scanned: number[] = [];
+  const scanned: (string[] | null)[] = [];
   const watcher = new SourceWatcher(
     [{ path: root, recursive: true }],
-    () => { scanned.push(Date.now()); },
+    (paths) => { scanned.push(paths); },
     { debounceMs: 50, minGapMs: 50 },
   );
   try {
@@ -162,13 +205,18 @@ it("sees a real append inside a nested project directory", async () => {
     // The project directory does not exist yet when the watch is set up.
     const project = join(root, "project", "nested");
     await mkdir(project, { recursive: true });
-    await appendFile(join(project, "session.jsonl"), "{}\n");
+    const session = join(project, "session.jsonl");
+    await appendFile(session, "{}\n");
 
-    const deadline = Date.now() + 5_000;
-    while (scanned.length === 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    expect(scanned.length).toBeGreaterThan(0);
+    const until = async (done: () => boolean) => {
+      const deadline = Date.now() + 5_000;
+      while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(done()).toBe(true);
+    };
+    await until(() => scanned.length > 0);
+    // Later events name the file by its path under the watched one.
+    await appendFile(session, "{}\n");
+    await until(() => scanned.some((paths) => paths?.includes(session) === true));
   } finally {
     watcher.stop();
     rmSync(root, { recursive: true, force: true });

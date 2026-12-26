@@ -39,7 +39,7 @@ let pricing: PricingUpdater | null = null;
 
 // Watching the transcript directories is what makes usage feel live; the poll
 // behind it only has to cover what a watcher can miss.
-const watcher = new SourceWatcher(transcriptWatchTargets(), () => stats.refresh({ silent: true }));
+const watcher = new SourceWatcher(transcriptWatchTargets(), (paths) => stats.refresh({ silent: true, paths }));
 
 // Saving blocks this process briefly, so it waits until the windows have
 // painted the scan that made it due.
