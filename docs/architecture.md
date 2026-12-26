@@ -26,6 +26,7 @@ flowchart LR
 | `src/main/index.ts` | App lifecycle, IPC handlers, dashboard window, shared service wiring |
 | `src/main/transcripts.ts` | Codex and Claude line parsing and normalized usage records |
 | `src/main/scanner.ts` | Source discovery, OpenCode query, allowance reads, aggregation, record cache |
+| `src/main/mergedRecords.ts` | Each provider's records per transcript, with duplicates across files removed |
 | `src/main/transcriptCache.ts` | File format, validation, and atomic writes for parsed transcripts kept between launches |
 | `src/main/pricingUpdater.ts` | Live model prices from models.dev: fetch schedule, ETag revalidation, on-disk price history |
 | `src/main/statsService.ts` | Shared refresh scheduling, request coalescing, state/error broadcasts |
@@ -51,7 +52,21 @@ A `SourceWatcher` watches the directories every source writes to -- both transcr
 
 The service schedules its next scan after completion, within its poll interval or at the next local midnight. That interval is five seconds when nothing is watched and fifteen when the watcher is running, because the poll is then only a safety net: a missed event, a provider installed after launch, and the midnight rollover. Suspend stops the timer; resume starts it again. Closing the dashboard does not stop the service on macOS. The scanner also has a two-second cache for direct callers, but service refresh explicitly invalidates it.
 
-Scans are incremental. The scanner keeps per-file parse results keyed by file identity, size, and mtime; an unchanged transcript is reused, and a transcript that only grew is read from the byte offset of its last complete line, so a half-written line is deferred rather than lost. Before resuming, a SHA-256 of the 4 KB before that offset must match, because a file rewritten in place can keep its identity and still end up larger. Same-size edits, truncations, rewrites, and atomic replacements are parsed from the beginning. A pass that finds nothing new costs one `stat` per transcript instead of a re-parse of every byte, which is what allows the short interval. `statsRevision()` tracks usage, source status, and allowance changes. Background ticks publish a fresh scan time to the menu bar without a spinner; renderers re-aggregate when the revision differs from the last published revision or the local date changes. This also catches prices changed before a scan started and provider directories removed between scans. `resetStatsCache()` forgets every file and exists for tests.
+Scans are incremental. The scanner keeps per-file parse results keyed by file identity, size, and mtime; an unchanged transcript is reused, and a transcript that only grew is read from the byte offset of its last complete line, so a half-written line is deferred rather than lost. Before resuming, a SHA-256 of the 4 KB before that offset must match, because a file rewritten in place can keep its identity and still end up larger. Same-size edits, truncations, rewrites, and atomic replacements are parsed from the beginning. A full pass that finds nothing new costs one `stat` per transcript instead of a re-parse of every byte, which is what allows the short interval. `statsRevision()` tracks usage, source status, and allowance changes. Background ticks publish a fresh scan time to the menu bar without a spinner; renderers re-aggregate when the revision differs from the last published revision or the local date changes. This also catches prices changed before a scan started and provider directories removed between scans. `resetStatsCache()` forgets every file and exists for tests.
+
+### Reported paths and full passes
+
+While an agent writes, the watcher causes a pass every few seconds, usually for one line in one file. It therefore hands over the paths that changed since the pass before, and the scanner looks at those files only: no directory walk, no other source, and no work for the records it already has. `mergedRecords.ts` keeps each provider's records per transcript in path order, so an append changes one entry instead of merging the history again. The menu bar summary is built from today's records, found through the transcripts that reach past midnight. The single list of all records is put together only when a dashboard asks for a range.
+
+This path accepts exactly two things: a known transcript that grew, with the same identity and unchanged bytes before the resume offset, and a new transcript under a path the directory walk would also have produced. It decides from the file itself, because macOS reports creating, appending, renaming, and deleting all as a rename. Everything else runs a full pass:
+
+- an event without a file name, more than 50 paths at once, the first event after the watcher starts, a watcher error, or a pass that failed
+- a directory, a file that is not a transcript, or one of the other sources (OpenCode, T3 caches, status-line capture)
+- a transcript that was deleted, moved, truncated, rewritten, or replaced, or that cannot be read
+- the first transcript of a provider, a path through a symbolic link, or another spelling of a known name
+- a record that also exists in a later transcript, since the first one in path order keeps it
+
+The poll, a manual refresh, and a price change always run a full pass, also when they arrive during a pass over reported paths. A missed event is therefore still corrected within one poll interval. Both kinds of pass produce the same records in the same order, so every total is identical to the last bit; a test compares them after each of several hundred random changes. Prices and the current day are never stored with the records, so neither needs a full pass to be right.
 
 ### Parsed transcripts between launches
 

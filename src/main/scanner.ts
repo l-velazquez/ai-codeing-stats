@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
-import { createReadStream } from "node:fs";
-import { access, readdir, stat } from "node:fs/promises";
+import { createReadStream, type Stats } from "node:fs";
+import { access, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import { addTokens, EMPTY_TOKENS, totalTokens } from "../shared/tokenMath";
 import { priceTokens, providerLabel } from "../shared/pricing";
@@ -23,6 +23,7 @@ import type {
   UsageRecord,
 } from "../shared/types";
 import { readClaudeSubscription } from "./claudeSubscription";
+import { collectSince, mergeAll, mergeAppended, mergedFrom, type MergedRecords } from "./mergedRecords";
 import {
   readTranscriptCache,
   sameTail,
@@ -39,7 +40,12 @@ const DAY = 86_400_000;
 interface ScanResult {
   records: UsageRecord[];
   source: SourceStatus;
-  subscription?: SubscriptionUsage;
+}
+
+interface TranscriptScan {
+  merged: MergedRecords;
+  source: SourceStatus;
+  changed: boolean;
 }
 
 interface CodexRateLimitWindow {
@@ -162,6 +168,34 @@ async function readLinesFrom(
   return start + read - (carry?.length ?? 0);
 }
 
+/** How one provider's transcripts become records. */
+interface TranscriptFormat<C> {
+  readonly cache: Map<string, TranscriptFile<C>>;
+  readonly fresh: () => C;
+  readonly resume: (context: C) => C;
+  readonly parse: (line: string, context: C, emit: (record: UsageRecord) => void) => void;
+}
+
+/** Parses a transcript, or only what follows `previous` when that is given. */
+async function readTranscript<C>(
+  { fresh, resume, parse }: TranscriptFormat<C>,
+  path: string,
+  info: Stats,
+  previous: TranscriptFile<C> | undefined,
+): Promise<TranscriptFile<C>> {
+  // The context is cloned so a read that throws part way leaves the cache untouched.
+  const context = previous === undefined ? fresh() : resume(previous.context);
+  const records: UsageRecord[] = [];
+  const emit = (record: UsageRecord) => { records.push(record); };
+  const offset = await readLinesFrom(path, previous?.offset ?? 0, (line) => parse(line, context, emit));
+  return {
+    offset, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, dev: info.dev,
+    tail: tailFingerprint(path, offset),
+    records: previous === undefined ? records : [...previous.records, ...records],
+    context,
+  };
+}
+
 /**
  * Re-reads only what changed since the last pass.
  *
@@ -177,11 +211,9 @@ async function readLinesFrom(
  */
 async function readChangedFiles<C>(
   root: string,
-  cache: Map<string, TranscriptFile<C>>,
-  fresh: () => C,
-  resume: (context: C) => C,
-  parse: (line: string, context: C, emit: (record: UsageRecord) => void) => void,
+  format: TranscriptFormat<C>,
 ): Promise<{ files: string[]; changed: boolean }> {
+  const { cache } = format;
   const files = await listFiles(root, ".jsonl");
   const present = new Set(files);
   let changed = false;
@@ -221,13 +253,9 @@ async function readChangedFiles<C>(
     // Resume only a growing file with the same identity. A same-size edit,
     // truncation, rewrite in place, or atomic replacement must be parsed from the beginning.
     const previous = sameFile && info.size > cached.size && sameTail(path, cached) ? cached : undefined;
-    // The context is cloned so a read that throws part way leaves the cache untouched.
-    const context = previous === undefined ? fresh() : resume(previous.context);
-    const records: UsageRecord[] = [];
-    const emit = (record: UsageRecord) => { records.push(record); };
-    let offset: number;
+    let entry: TranscriptFile<C>;
     try {
-      offset = await readLinesFrom(path, previous?.offset ?? 0, (line) => parse(line, context, emit));
+      entry = await readTranscript(format, path, info, previous);
     } catch {
       // A live rollout can rotate while it is being read; keep the rest of the scan.
       // A restored entry was not confirmed in this run, so it is not kept either.
@@ -235,13 +263,8 @@ async function readChangedFiles<C>(
       continue;
     }
 
-    const merged = previous === undefined ? records : [...previous.records, ...records];
-    if ((previous === undefined && cached !== undefined) || merged.length !== (cached?.records.length ?? 0)) changed = true;
-    const tail = tailFingerprint(path, offset);
-    cache.set(path, {
-      offset, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, dev: info.dev,
-      tail, records: merged, context,
-    });
+    if ((previous === undefined && cached !== undefined) || entry.records.length !== (cached?.records.length ?? 0)) changed = true;
+    cache.set(path, entry);
     unsaved = true;
   }
 
@@ -273,6 +296,37 @@ function keepLastSubscription(
 
 const codexFiles = new Map<string, TranscriptFile<CodexContext>>();
 const claudeFiles = new Map<string, TranscriptFile<null>>();
+
+const CODEX_FORMAT: TranscriptFormat<CodexContext> = {
+  cache: codexFiles,
+  fresh: () => ({ state: createCodexState(), subscription: null }),
+  resume: (context) => ({ state: { ...context.state }, subscription: context.subscription }),
+  parse: (line, context, emit) => {
+    if (
+      !line.includes('"token_count"') &&
+      !line.includes('"turn_context"') &&
+      !line.includes('"session_meta"')
+    ) {
+      return;
+    }
+    if (line.includes('"rate_limits"')) {
+      context.subscription = newerSubscription(context.subscription, parseCodexSubscription(line));
+    }
+    const record = parseCodexLine(line, context.state);
+    if (record !== null) emit(record);
+  },
+};
+
+const CLAUDE_FORMAT: TranscriptFormat<null> = {
+  cache: claudeFiles,
+  fresh: () => null,
+  resume: () => null,
+  parse: (line, _context, emit) => {
+    if (!line.includes('"usage"')) return;
+    const record = parseClaudeLine(line);
+    if (record !== null) emit(record);
+  },
+};
 
 /** Saving blocks the main process, so not on every tick; a crash only costs re-reading what came since. */
 export const TRANSCRIPT_SAVE_INTERVAL_MS = 10 * 60_000;
@@ -316,13 +370,32 @@ export function saveTranscripts(): void {
   savedAt = Date.now();
 }
 
-async function scanCodex(root: string): Promise<ScanResult & { changed: boolean }> {
+/** The latest allowance any Codex transcript reported. */
+function codexSubscription(merged: MergedRecords): SubscriptionUsage | null {
+  let latest: SubscriptionUsage | null = null;
+  for (const { path } of merged.segments) {
+    latest = newerSubscription(latest, codexFiles.get(path)?.context.subscription ?? null);
+  }
+  return latest;
+}
+
+/** A provider's status after its transcripts were merged. */
+function transcriptSource(source: Pick<SourceStatus, "provider" | "label" | "path">, merged: MergedRecords): SourceStatus {
+  const { provider, label, path } = source;
+  const files = merged.segments.length;
+  return {
+    provider, label, path, state: "connected", files, records: merged.count,
+    detail: `${files.toLocaleString()} local transcripts`,
+  };
+}
+
+async function scanCodex(root: string): Promise<TranscriptScan> {
   if (!(await exists(root))) {
     const changed = codexFiles.size > 0;
     codexFiles.clear();
     if (changed) unsaved = true;
     return {
-      records: [],
+      merged: mergeAll([], new Map()),
       changed,
       source: {
         provider: "codex",
@@ -336,59 +409,18 @@ async function scanCodex(root: string): Promise<ScanResult & { changed: boolean 
     };
   }
 
-  const { files, changed } = await readChangedFiles<CodexContext>(
-    root,
-    codexFiles,
-    () => ({ state: createCodexState(), subscription: null }),
-    (context) => ({ state: { ...context.state }, subscription: context.subscription }),
-    (line, context, emit) => {
-      if (
-        !line.includes('"token_count"') &&
-        !line.includes('"turn_context"') &&
-        !line.includes('"session_meta"')
-      ) {
-        return;
-      }
-      if (line.includes('"rate_limits"')) {
-        context.subscription = newerSubscription(context.subscription, parseCodexSubscription(line));
-      }
-      const record = parseCodexLine(line, context.state);
-      if (record !== null) emit(record);
-    },
-  );
-
-  const records: UsageRecord[] = [];
-  let subscription: SubscriptionUsage | undefined;
-  for (const path of files) {
-    const entry = codexFiles.get(path);
-    if (entry === undefined) continue;
-    records.push(...entry.records);
-    subscription = newerSubscription(subscription ?? null, entry.context.subscription) ?? undefined;
-  }
-
-  return {
-    records,
-    changed,
-    source: {
-      provider: "codex",
-      label: "Codex",
-      path: root,
-      state: "connected",
-      files: files.length,
-      records: records.length,
-      detail: `${files.length.toLocaleString()} local transcripts`,
-    },
-    subscription,
-  };
+  const { files, changed } = await readChangedFiles(root, CODEX_FORMAT);
+  const merged = mergeAll(files, codexFiles, cachedRecords?.codex);
+  return { merged, changed, source: transcriptSource({ provider: "codex", label: "Codex", path: root }, merged) };
 }
 
-async function scanClaude(root: string): Promise<ScanResult & { changed: boolean }> {
+async function scanClaude(root: string): Promise<TranscriptScan> {
   if (!(await exists(root))) {
     const changed = claudeFiles.size > 0;
     claudeFiles.clear();
     if (changed) unsaved = true;
     return {
-      records: [],
+      merged: mergeAll([], new Map()),
       changed,
       source: {
         provider: "claude",
@@ -402,47 +434,9 @@ async function scanClaude(root: string): Promise<ScanResult & { changed: boolean
     };
   }
 
-  const { files, changed } = await readChangedFiles<null>(
-    root,
-    claudeFiles,
-    () => null,
-    () => null,
-    (line, _context, emit) => {
-      if (!line.includes('"usage"')) return;
-      const record = parseClaudeLine(line);
-      if (record !== null) emit(record);
-    },
-  );
-
-  // Claude repeats a message across resumed transcripts, so dedupe spans files and
-  // has to run over the merged result rather than inside a single file's parse.
-  const records: UsageRecord[] = [];
-  const seen = new Set<string>();
-  for (const path of files) {
-    const entry = claudeFiles.get(path);
-    if (entry === undefined) continue;
-    for (const record of entry.records) {
-      if (record.dedupeKey !== null) {
-        if (seen.has(record.dedupeKey)) continue;
-        seen.add(record.dedupeKey);
-      }
-      records.push(record);
-    }
-  }
-
-  return {
-    records,
-    changed,
-    source: {
-      provider: "claude",
-      label: "Claude Code",
-      path: root,
-      state: "connected",
-      files: files.length,
-      records: records.length,
-      detail: `${files.length.toLocaleString()} local transcripts`,
-    },
-  };
+  const { files, changed } = await readChangedFiles(root, CLAUDE_FORMAT);
+  const merged = mergeAll(files, claudeFiles, cachedRecords?.claude);
+  return { merged, changed, source: transcriptSource({ provider: "claude", label: "Claude Code", path: root }, merged) };
 }
 interface OpenCodeRow {
   id: string;
@@ -601,6 +595,23 @@ interface MutableProvider {
   sessions: number;
   savings: number;
   sessionIds: Set<string>;
+}
+
+/**
+ * Pace is deliberately computed from the unfiltered records over a trailing
+ * window, not from the selected range, so switching to 90d or All does not
+ * change what "per month" means.
+ */
+function projectedMonthly(records: UsageRecord[], now: number): number {
+  const since = paceWindowStart(now);
+  let cost = 0;
+  let first: number | null = null;
+  for (const record of records) {
+    if (record.timestamp < since) continue;
+    if (first === null || record.timestamp < first) first = record.timestamp;
+    cost += priceTokens(record.model, record.tokens, record.reportedCost, record.timestamp).cost;
+  }
+  return monthlyPace(cost, first, now);
 }
 
 function aggregate(
@@ -783,17 +794,6 @@ function aggregate(
 
   const inputTotal =
     allTokens.uncachedInput + allTokens.cachedInput + allTokens.cacheWrite5m + allTokens.cacheWrite1h;
-  // Pace is deliberately computed from the unfiltered records over a trailing
-  // window, not from the selected range, so switching to 90d or All does not
-  // change what "per month" means.
-  const paceSince = paceWindowStart(now);
-  let paceCost = 0;
-  let paceFirst: number | null = null;
-  for (const record of records) {
-    if (record.timestamp < paceSince) continue;
-    if (paceFirst === null || record.timestamp < paceFirst) paceFirst = record.timestamp;
-    paceCost += priceTokens(record.model, record.tokens, record.reportedCost, record.timestamp).cost;
-  }
   const warnings = unpricedModels.size
     ? [`${unpricedModels.size} model${unpricedModels.size === 1 ? "" : "s"} have no verified local price: ${[...unpricedModels].slice(0, 3).join(", ")}`]
     : [];
@@ -810,7 +810,7 @@ function aggregate(
       cacheHitRate: inputTotal === 0 ? 0 : allTokens.cachedInput / inputTotal,
       savings: totalSavings,
       pricedPercent: filtered.length === 0 ? 1 : pricedRecords / filtered.length,
-      projectedMonthly: monthlyPace(paceCost, paceFirst, now),
+      projectedMonthly: projectedMonthly(records, now),
       activeDays: dayMap.size,
     },
     daily,
@@ -825,10 +825,31 @@ function aggregate(
 }
 
 interface RecordCache {
-  records: UsageRecord[];
+  readonly codex: MergedRecords;
+  readonly claude: MergedRecords;
+  readonly openCode: UsageRecord[];
+  /** Every record in one list: Codex, Claude, then OpenCode, each in path order. */
+  readonly records: UsageRecord[];
   sources: SourceStatus[];
   subscriptions: SubscriptionUsage[];
   at: number;
+}
+
+/**
+ * The one list is only built when a dashboard asks for it. With every window
+ * closed nothing does, and an append then costs nothing per record of history.
+ */
+function recordCache(parts: Omit<RecordCache, "records">): RecordCache {
+  let records: UsageRecord[] | null = null;
+  return { ...parts, get records() { return records ??= recordsSince(parts, -Infinity); } };
+}
+
+function recordsSince({ codex, claude, openCode }: Omit<RecordCache, "records">, since: number): UsageRecord[] {
+  const records: UsageRecord[] = [];
+  collectSince(codex, since, records);
+  collectSince(claude, since, records);
+  for (const record of openCode) if (record.timestamp >= since) records.push(record);
+  return records;
 }
 
 let cachedRecords: RecordCache | null = null;
@@ -859,19 +880,21 @@ export function markPricingChanged(): void {
   revision += 1;
 }
 
+const codexRoot = (home: string): string => join(home, ".codex", "sessions");
+const claudeRoot = (home: string): string => join(home, ".claude", "projects");
+
 async function collect(now: number): Promise<RecordCache> {
   const home = homedir();
   if (transcriptCachePath !== null) await (restoring ??= restoreTranscripts(transcriptCachePath));
   const previousSubscriptions = cachedRecords?.subscriptions ?? [];
-  const [results, claudeSubscription] = await Promise.all([
-    Promise.all([
-      scanCodex(join(home, ".codex", "sessions")),
-      scanClaude(join(home, ".claude", "projects")),
-      scanOpenCode(join(home, ".local", "share", "opencode", "opencode.db")),
-    ]),
+  const [codexScan, claudeScan, openCodeScan, claudeSubscription] = await Promise.all([
+    scanCodex(codexRoot(home)),
+    scanClaude(claudeRoot(home)),
+    scanOpenCode(join(home, ".local", "share", "opencode", "opencode.db")),
     readClaudeSubscription(home),
   ]);
-  const codex = results.find((result) => result.source.provider === "codex")?.subscription ?? {
+  const results = [codexScan, claudeScan, openCodeScan];
+  const codex = codexSubscription(codexScan.merged) ?? {
       provider: "codex" as const,
       state: "unavailable" as const,
       plan: null,
@@ -883,21 +906,112 @@ async function collect(now: number): Promise<RecordCache> {
     previousSubscriptions.find((usage) => usage.provider === next.provider),
     next,
   ));
-  const cache: RecordCache = {
-    records: results.flatMap((result) => result.records),
+  return publish(recordCache({
+    codex: codexScan.merged,
+    claude: claudeScan.merged,
+    openCode: openCodeScan.records,
     sources: results.map((result) => result.source),
     subscriptions,
     at: now,
-  };
+  }), results.some((result) => result.changed));
+}
+
+function publish(cache: RecordCache, changed: boolean): RecordCache {
   cachedRecords = cache;
   // Allowance moves without any record being written, so it is compared on its
   // own rather than inferred from the transcript pass.
-  const signature = JSON.stringify(subscriptions);
+  const signature = JSON.stringify(cache.subscriptions);
   const sources = JSON.stringify(cache.sources);
-  if (results.some((result) => result.changed) || signature !== subscriptionSignature || sources !== sourceSignature) revision += 1;
+  if (changed || signature !== subscriptionSignature || sources !== sourceSignature) revision += 1;
   subscriptionSignature = signature;
   sourceSignature = sources;
   return cache;
+}
+
+/**
+ * Reads the reported transcripts of one provider that are new or only grew.
+ * Null when anything else happened to one of them: a full pass has to settle that.
+ *
+ * What the watcher says happened is not used: macOS reports creating, appending,
+ * replacing, and deleting a file all as a rename.
+ */
+async function readReported<C>(
+  root: string,
+  paths: string[],
+  format: TranscriptFormat<C>,
+  merged: MergedRecords,
+): Promise<Map<string, TranscriptFile<C>> | null> {
+  const read = new Map<string, TranscriptFile<C>>();
+  try {
+    for (const path of paths) {
+      const cached = format.cache.get(path);
+      if (cached?.restored === true || !mergedFrom(merged, path, cached)) return null;
+      const info = await stat(path);
+      if (cached !== undefined) {
+        if (cached.ino !== info.ino || cached.dev !== info.dev) return null;
+        if (cached.size === info.size && cached.mtimeMs === info.mtimeMs) continue;
+        if (info.size <= cached.size || !sameTail(path, cached)) return null;
+      } else {
+        // The first transcript of a provider can also mean its directory is new.
+        if (merged.segments.length === 0 || !info.isFile()) return null;
+        // A name the walk would not produce, because it is spelled differently or
+        // leads through a link, could count a transcript twice or leave the root.
+        if (await realpath(path) !== join(await realpath(root), relative(root, path))) return null;
+        // Moved within the root: the old path has to go in the same pass.
+        for (const known of format.cache.values()) if (known.ino === info.ino) return null;
+      }
+      read.set(path, await readTranscript(format, path, info, cached));
+    }
+  } catch {
+    return null;
+  }
+  return read;
+}
+
+/**
+ * Updates the last pass from the reported transcripts alone: no walk, no other
+ * source, and no work for the records already merged. Returns false, with nothing
+ * changed, when anything but new transcripts and plain appends is involved.
+ */
+async function collectReported(paths: readonly string[], now: number): Promise<boolean> {
+  const base = cachedRecords;
+  if (base === null) return false;
+  const [codexDirectory, claudeDirectory] = [codexRoot(homedir()), claudeRoot(homedir())];
+  const under = (root: string) => paths.filter((path) => path.startsWith(root + sep) && path.endsWith(".jsonl"));
+  const [codexPaths, claudePaths] = [under(codexDirectory), under(claudeDirectory)];
+  // A directory, another source, or a file that is not a transcript.
+  if (codexPaths.length + claudePaths.length !== paths.length) return false;
+
+  const codexRead = await readReported(codexDirectory, codexPaths, CODEX_FORMAT, base.codex);
+  const claudeRead = codexRead && await readReported(claudeDirectory, claudePaths, CLAUDE_FORMAT, base.claude);
+  // Nothing is stored before this point, so the full pass after a false starts from
+  // the last complete state. Nothing below waits, so no other pass can interleave.
+  if (codexRead === null || claudeRead === null || cachedRecords !== base) return false;
+  const codex = mergeAppended(base.codex, codexRead);
+  const claude = codex && mergeAppended(base.claude, claudeRead);
+  if (codex === null || claude === null) return false;
+
+  let changed = false;
+  const store = <C>(read: Map<string, TranscriptFile<C>>, cache: Map<string, TranscriptFile<C>>) => {
+    for (const [path, file] of read) {
+      if (file.records.length !== (cache.get(path)?.records.length ?? 0)) changed = true;
+      cache.set(path, file);
+      unsaved = true;
+    }
+  };
+  store(codexRead, codexFiles);
+  store(claudeRead, claudeFiles);
+
+  const sources = base.sources.map((source) => {
+    if (source.provider === "codex" && codexRead.size > 0) return transcriptSource(source, codex);
+    if (source.provider === "claude" && claudeRead.size > 0) return transcriptSource(source, claude);
+    return source;
+  });
+  const allowance = codexRead.size > 0 ? codexSubscription(codex) : null;
+  const subscriptions = allowance === null ? base.subscriptions
+    : base.subscriptions.map((usage) => usage.provider === "codex" ? keepLastSubscription(usage, allowance) : usage);
+  publish(recordCache({ codex, claude, openCode: base.openCode, sources, subscriptions, at: now }), changed);
+  return true;
 }
 
 export async function scanStats(range: RangeKey): Promise<StatsSnapshot> {
@@ -911,20 +1025,25 @@ export async function scanStats(range: RangeKey): Promise<StatsSnapshot> {
  * Re-reads every source, ignoring the coalescing window. The background loop uses
  * this instead of `scanStats` because it needs fresh records, not an aggregate:
  * the ranges each window is showing are projected separately from the cache.
+ *
+ * `reported` are the only paths a watcher saw change since the last pass. They
+ * are enough when transcripts were added or appended to; anything else, and any
+ * call without them, checks every source.
  */
-export async function refreshStats(): Promise<void> {
+export async function refreshStats(reported?: readonly string[] | null): Promise<void> {
+  if (reported && await collectReported(reported, Date.now())) return;
   await collect(Date.now());
 }
 
 export async function refreshSubscriptions(): Promise<SubscriptionUsage[]> {
   if (cachedRecords === null) return (await scanStats("30d")).subscriptions;
   const [codex, claude] = await Promise.all([
-    scanCodex(join(homedir(), ".codex", "sessions")),
+    scanCodex(codexRoot(homedir())),
     readClaudeSubscription(),
   ]);
   if (cachedRecords === null) return (await scanStats("30d")).subscriptions;
   cachedRecords.subscriptions = cachedRecords.subscriptions.map((usage) => {
-    const next = usage.provider === "claude" ? claude : codex.subscription ?? usage;
+    const next = usage.provider === "claude" ? claude : codexSubscription(codex.merged) ?? usage;
     return keepLastSubscription(usage, next);
   });
   return cachedRecords.subscriptions;
@@ -940,19 +1059,29 @@ export function resetStatsCache(): void {
   sourceSignature = "";
 }
 
+function localMidnight(now: number): number {
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  return midnight.getTime();
+}
+
 /** Projection only: all disk reads are coordinated by the main-process service. */
 export function cachedStats(range: RangeKey, today = false, since?: number): StatsSnapshot {
   if (cachedRecords === null) throw new Error("Usage has not been scanned yet.");
   const now = Date.now();
-  if (today) return aggregateToday(cachedRecords.records, cachedRecords.sources, cachedRecords.subscriptions, now);
+  if (today) {
+    const cache = cachedRecords;
+    const snapshot = aggregateToday(recordsSince(cache, localMidnight(now)), cache.sources, cache.subscriptions, now);
+    // Everything else in it depends on today's records only. Pace needs thirty
+    // days of them, and the menu bar never shows it, so it is computed when read.
+    return { ...snapshot, summary: { ...snapshot.summary, get projectedMonthly() { return projectedMonthly(cache.records, now); } } };
+  }
   return aggregate(cachedRecords.records, cachedRecords.sources, cachedRecords.subscriptions,
     range, since ?? rangeStart(range, now), now);
 }
 
 export function aggregateToday(records: UsageRecord[], sources: SourceStatus[], subscriptions: SubscriptionUsage[], now: number): StatsSnapshot {
-  const midnight = new Date(now);
-  midnight.setHours(0, 0, 0, 0);
-  return aggregate(records, sources, subscriptions, "7d", midnight.getTime(), now);
+  return aggregate(records, sources, subscriptions, "7d", localMidnight(now), now);
 }
 
 export function sourceDisplayName(provider: Provider): string {
