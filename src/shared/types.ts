@@ -234,8 +234,8 @@ export interface AzulCodeBridge {
   setupClaudeStatusLine: () => Promise<SubscriptionUsage>;
   systemChecks: () => Promise<SystemCheckSnapshot>;
   github: (month: string, refresh?: boolean) => Promise<GitHubMonthSnapshot>;
-  /** GitHub owner/name of each workspace's git origin, or null. */
-  githubRemotes: (paths: string[]) => Promise<Record<string, string | null>>;
+  /** GitHub owner/name of each workspace's git origin, null without one, or false while git has not answered. */
+  githubRemotes: (paths: string[]) => Promise<Record<string, string | null | false>>;
   openPath: (path: string) => Promise<void>;
   openUrl: (url: string) => Promise<void>;
   pricingStatus: () => Promise<PricingStatus>;

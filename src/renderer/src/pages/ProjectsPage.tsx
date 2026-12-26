@@ -66,10 +66,11 @@ export function ProjectsPage({ snapshot }: { snapshot: StatsSnapshot }) {
           {showGithub && <span>GitHub commits</span>}
         </div>
         {projects.map((project) => {
-          const entry = github.byProject.get(projectKey(project)) ?? null;
+          const key = projectKey(project);
+          const entry = github.unread.has(key) ? "unread" : github.byProject.get(key) ?? null;
           return (
             <ProjectRow
-              key={projectKey(project)}
+              key={key}
               detailed
               project={project}
               maxCost={maxCost}
