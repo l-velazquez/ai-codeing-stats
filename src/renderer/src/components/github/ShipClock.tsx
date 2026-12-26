@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 import { CardTitle } from "@renderer/components/primitives/CardTitle";
 import { hourLabel, WEEKDAYS, type ContributionInsights } from "@shared/contributionInsights";
 
@@ -9,7 +9,7 @@ const HOUR_TICKS = [0, 6, 12, 18];
  * The calendar this replaced answered "which days", which the ribbon above
  * already answers; this answers "which hours", which nothing else does.
  */
-export function ShipClock({ insights }: { insights: ContributionInsights }) {
+export const ShipClock = memo(function ShipClock({ insights }: { insights: ContributionInsights }) {
   const { punch, punchPeak, peakHour, busiestWeekday } = insights;
   const summary = punchPeak === 0
     ? "No commits yet"
@@ -40,4 +40,4 @@ export function ShipClock({ insights }: { insights: ContributionInsights }) {
       </div>
     </div>
   );
-}
+});

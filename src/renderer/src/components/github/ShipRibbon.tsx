@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { money } from "@renderer/format";
 import { ShipStrips } from "@renderer/components/github/ShipStrips";
 import type { ContributionInsights, DaySpend } from "@shared/contributionInsights";
@@ -14,7 +15,7 @@ function plural(count: number, word: string): string {
  * dollars sit on one y-scale. Each column is one button so the hover target is
  * the full height of the day, not the sliver of a short bar.
  */
-export function ShipRibbon({
+export const ShipRibbon = memo(function ShipRibbon({
   data,
   spend,
   insights,
@@ -63,4 +64,4 @@ export function ShipRibbon({
       </div>
     </section>
   );
-}
+});

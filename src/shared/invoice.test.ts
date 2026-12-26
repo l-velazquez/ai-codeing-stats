@@ -151,6 +151,24 @@ describe("buildProjectInvoice", () => {
     expect(text.endsWith("Total: 4 commits · 2 pull requests · 2 projects · 2 active days")).toBe(true);
   });
 
+  it("keeps each day's date across a clock change and after the Mac changes time zone", () => {
+    const month = (days: string[]) => sampleSnapshot(days.map(sampleDay));
+    const dates = (text: string) => [...text.matchAll(/^ {2}- (\w+ \d+): Fix/gm)].map((match) => match[1]);
+    const zone = process.env.TZ;
+    try {
+      // Clocks change on Mar 8 in New York and at midnight in Beirut. Tokyo's midnight
+      // is still the day before in both, so a formatter kept from them would be a day off.
+      for (const name of ["America/New_York", "Asia/Beirut", "Asia/Tokyo"]) {
+        process.env.TZ = name;
+        expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(name);
+        expect(dates(buildProjectInvoice(month(["2026-03-07", "2026-03-08", "2026-03-09", "2026-03-29"])))).toEqual(["Mar 7", "Mar 8", "Mar 9", "Mar 29"]);
+      }
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it("handles a month with nothing selected", () => {
     expect(buildProjectInvoice(filterSnapshotRepos(mixedSnapshot(), () => false))).toContain("No GitHub activity recorded.");
   });

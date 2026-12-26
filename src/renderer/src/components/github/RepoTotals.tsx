@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { CardTitle } from "@renderer/components/primitives/CardTitle";
 import { EmptyState } from "@renderer/components/primitives/EmptyState";
 import type { ContributionInsights } from "@shared/contributionInsights";
@@ -8,7 +9,7 @@ import type { GitHubMonthSnapshot } from "@shared/types";
  * The strip replaces a bare bar: two projects with the same commit count can be
  * one burst or steady daily work, and only the strip tells them apart.
  */
-export function RepoTotals({ data, insights }: { data: GitHubMonthSnapshot; insights: ContributionInsights }) {
+export const RepoTotals = memo(function RepoTotals({ data, insights }: { data: GitHubMonthSnapshot; insights: ContributionInsights }) {
   const total = Math.max(1, data.totals.commits);
   return (
     <div className="panel gh-repos-panel">
@@ -37,4 +38,4 @@ export function RepoTotals({ data, insights }: { data: GitHubMonthSnapshot; insi
       </div>
     </div>
   );
-}
+});

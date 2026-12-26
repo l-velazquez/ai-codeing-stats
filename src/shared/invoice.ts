@@ -104,11 +104,11 @@ export function filterSnapshotRepos(snapshot: GitHubMonthSnapshot, include: (rep
   };
 }
 
-function shortDay(date: string): string {
+function shortDay(date: string, format: Intl.DateTimeFormat): string {
   const year = Number(date.slice(0, 4));
   const monthIndex = Number(date.slice(5, 7)) - 1;
   const day = Number(date.slice(8, 10));
-  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(new Date(year, monthIndex, day));
+  return format.format(new Date(year, monthIndex, day));
 }
 
 /**
@@ -142,17 +142,20 @@ export function buildProjectInvoice(snapshot: GitHubMonthSnapshot): string {
   }
   if (projects.size === 0) return `${header}\n\nNo GitHub activity recorded.`;
 
+  // One formatter per summary rather than per commit. Not kept beyond the call:
+  // it would hold on to the time zone it was built in.
+  const dayFormat = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
   const ordered = [...projects.entries()].sort((a, b) => b[1].commits.length - a[1].commits.length || a[0].localeCompare(b[0]));
   const sections = ordered.map(([repo, project]) => {
     const dates = [...project.days].sort();
-    const span = dates.length > 1 ? `${shortDay(dates[0])} – ${shortDay(dates.at(-1)!)}` : shortDay(dates[0]);
+    const span = dates.length > 1 ? `${shortDay(dates[0], dayFormat)} – ${shortDay(dates.at(-1)!, dayFormat)}` : shortDay(dates[0], dayFormat);
     const merged = project.pullRequests.filter((pullRequest) => pullRequest.merged).length;
     const description = [
       `${plural(project.commits.length, "commit")} across ${plural(dates.length, "day")} (${span})`,
       project.pullRequests.length > 0 ? `${plural(project.pullRequests.length, "pull request")}, ${merged} merged` : null,
     ].filter(Boolean).join(" · ");
     const lines = [repo, description];
-    for (const commit of project.commits) lines.push(`  - ${shortDay(commit.date)}: ${commit.message}`);
+    for (const commit of project.commits) lines.push(`  - ${shortDay(commit.date, dayFormat)}: ${commit.message}`);
     for (const pullRequest of project.pullRequests) {
       lines.push(`  - ${pullRequest.merged ? "Merged" : "Opened"} #${pullRequest.number}: ${pullRequest.title}`);
     }
