@@ -6,7 +6,7 @@
 
 azul-code opens local agent transcript files and the OpenCode database to extract usage metadata. It retains normalized token counts, costs, models, timestamps, session IDs, and workspace paths in memory for the dashboard. Prompt text and tool output are not included in the dashboard data model.
 
-“Metadata only” describes what is extracted and displayed. The scanner streams transcript lines, and parsing an assistant JSON record can temporarily bring other fields into process memory. It does not mean the underlying transcript bytes are never read.
+“Metadata only” describes what is extracted and displayed. The scanner reads transcripts in blocks and decodes only lines that carry a usage or session marker, and parsing an assistant JSON record can temporarily bring other fields into process memory. It does not mean the underlying transcript bytes are never read.
 
 ## Files written
 

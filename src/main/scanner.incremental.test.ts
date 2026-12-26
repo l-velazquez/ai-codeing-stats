@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import { appendFile, mkdir, rename, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, rename, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -199,4 +199,53 @@ it("projects costs from an exact cutoff, including only the in-window turns of a
   expect(result.sessions).toHaveLength(1);
   expect(result.sessions[0]).toMatchObject({ cost: 30, records: 2, totalTokens: 220 });
   expect(cachedStats("all").projects[0].cost).toBe(1030);
+});
+
+it("counts a Codex session with more records than fit on the call stack", async () => {
+  const sessions = join(home.path, ".codex", "sessions");
+  await mkdir(sessions, { recursive: true });
+  const at = (index: number) => new Date(Date.UTC(2026, 8, 1) + index * 1_000).toISOString();
+  const lines = [
+    JSON.stringify({ type: "session_meta", timestamp: at(0), payload: { id: "long", cwd: "/tmp/project" } }),
+    JSON.stringify({ type: "turn_context", timestamp: at(0), payload: { model: "gpt-5.5-codex" } }),
+  ];
+  for (let index = 0; index < 130_000; index += 1) {
+    lines.push(`{"type":"event_msg","timestamp":"${at(index)}","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":${index + 1}}}}}`);
+  }
+  await writeFile(join(sessions, "rollout.jsonl"), `${lines.join("\n")}\n`);
+  await refreshStats();
+  expect(cachedStats("all").sources.find((source) => source.provider === "codex")?.records).toBe(130_000);
+});
+
+it("remembers the Codex model and workspace when a session is resumed", async () => {
+  const sessions = join(home.path, ".codex", "sessions");
+  await mkdir(sessions, { recursive: true });
+  const transcript = join(sessions, "rollout.jsonl");
+  const usage = (input: number) => JSON.stringify({
+    type: "event_msg", timestamp: "2026-09-05T12:00:00.000Z",
+    payload: { type: "token_count", info: { last_token_usage: { input_tokens: input } } },
+  });
+  await writeFile(transcript, [
+    JSON.stringify({ type: "session_meta", timestamp: "2026-09-05T12:00:00.000Z", payload: { id: "one", cwd: "/tmp/project" } }),
+    JSON.stringify({ type: "turn_context", payload: { model: "gpt-5.5-codex" } }),
+    usage(1),
+  ].join("\n") + "\n");
+  await refreshStats();
+  await appendFile(transcript, `${usage(2)}\n`);
+  await refreshStats();
+  expect(cachedStats("all").sessions).toMatchObject([
+    { path: "/tmp/project", models: ["gpt-5.5-codex"], records: 2, totalTokens: 3 },
+  ]);
+});
+
+it.skipIf(process.getuid?.() === 0)("keeps scanning past an unreadable transcript", async () => {
+  await writeFile(join(projects, "a.jsonl"), `${assistant("a", 100)}\n`);
+  await writeFile(join(projects, "b.jsonl"), `${assistant("b", 200)}\n`);
+  await chmod(join(projects, "a.jsonl"), 0);
+  await refreshStats();
+  expect(cachedStats("all").summary.totalTokens).toBe(210);
+  // Granting access changes neither size nor mtime, but the file was never cached.
+  await chmod(join(projects, "a.jsonl"), 0o600);
+  await refreshStats();
+  expect(cachedStats("all").summary.totalTokens).toBe(320);
 });
